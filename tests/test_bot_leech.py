@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from eng_remember.bot.callbacks import LeechCB, ReviewCB
 from eng_remember.models.card import Card
 from tests.conftest import RecordingSession, make_due
-from tests.factories import ScriptedClient
+from tests.factories import ScriptedClient, card_payload, expansion_payload
 from tests.test_bot_flow import send, tap
 
 
@@ -96,6 +96,10 @@ async def test_the_mnemonic_action_saves_it_into_notes(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     llm.push_mnemonic({"mnemonic": "«Юбик» — юбка везде."})
+    llm.push_expand(
+        expansion_payload([card_payload("house", "дом")], topic="быт"),
+        expansion_payload([card_payload("run", "бежать")], topic="быт"),
+    )
     for round_no in range(4):
         await fail_card(llm_dispatcher, bot, saved_card.id, session_factory, round_no=round_no)
 
@@ -123,6 +127,10 @@ async def test_the_example_action_adds_a_sentence(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     llm.push_examples({"examples": ["It is ubiquitous now."]})
+    llm.push_expand(
+        expansion_payload([card_payload("house", "дом")], topic="быт"),
+        expansion_payload([card_payload("run", "бежать")], topic="быт"),
+    )
     for round_no in range(4):
         await fail_card(llm_dispatcher, bot, saved_card.id, session_factory, round_no=round_no)
 

@@ -31,6 +31,7 @@ from eng_remember.bot.states import (
     EXAMPLE_KEY,
     FRONT_MESSAGE_KEY,
     HINT_USED_KEY,
+    REVIEW_LANGUAGE_KEY,
     SESSION_KEY,
     SESSION_LIMIT_KEY,
     SHOWN_AT_KEY,
@@ -95,6 +96,7 @@ def build_router() -> Router:
             else:
                 markup = keyboards.main_menu()
             await message.answer(texts.nothing_due(next_due), reply_markup=markup)
+            await _maybe_suggest(bot, message.chat.id, user, services, language=None)
             return
 
         await _send_front(bot, message.chat.id, queue.cards[0], state, services)
@@ -391,7 +393,12 @@ def build_router() -> Router:
         )
         await services.commit()
 
-        await state.update_data({ANSWERED_KEY: int(data.get(ANSWERED_KEY, 0)) + 1})
+        await state.update_data(
+            {
+                ANSWERED_KEY: int(data.get(ANSWERED_KEY, 0)) + 1,
+                REVIEW_LANGUAGE_KEY: card.language,
+            }
+        )
 
         streak = outcome.answer.streak.state if outcome.answer.streak else None
         result = texts.answer_result(
@@ -441,6 +448,8 @@ def build_router() -> Router:
         answered = int(data.get(ANSWERED_KEY, 0))
         goal = data.get(SESSION_LIMIT_KEY)
         reached_goal = isinstance(goal, int) and answered >= goal
+        remembered = data.get(REVIEW_LANGUAGE_KEY)
+        language = remembered if isinstance(remembered, str) else None
 
         next_card = None if reached_goal else await services.review_service.get_next(user)
         if next_card is None:
@@ -450,8 +459,32 @@ def build_router() -> Router:
                 texts.review_finished(answered),
                 reply_markup=keyboards.main_menu(),
             )
+            if not reached_goal and answered < services.settings.suggestions.threshold_cards:
+                await _maybe_suggest(bot, chat_id, user, services, language=language)
             return
         await _send_front(bot, chat_id, next_card, state, services)
+
+    async def _maybe_suggest(
+        bot: Bot,
+        chat_id: int,
+        user: User,
+        services: Services,
+        *,
+        language: str | None,
+    ) -> None:
+        """Offer one new word after the queue is done; stay silent on failure."""
+        offer = await services.suggestion_service.offer(user, language=language)
+        if offer is None:
+            return
+        await services.commit()
+        await bot.send_message(
+            chat_id,
+            texts.suggestion_offer(offer.draft, topic=offer.record.topic),
+            reply_markup=keyboards.suggestion_actions(
+                offer.record.id,
+                allow_another=offer.allow_another,
+            ),
+        )
 
     def _seconds_between(start: datetime | None, end: datetime | None) -> float | None:
         if start is None or end is None:

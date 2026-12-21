@@ -33,6 +33,7 @@ from tests.factories import (
     TEST_USER_ID,
     ScriptedClient,
     card_payload,
+    expansion_payload,
     make_callback_update,
     make_message_update,
     parse_payload,
@@ -449,6 +450,12 @@ class TestReview:
         patched in globally, the capture flow would need its own scripted
         parse and the test is about the check, not about parsing."""
         llm.push_check({"verdict": "correct"})
+        llm.push_expand(
+            expansion_payload(
+                [card_payload("house", "дом", cefr="A1", frequency="common")],
+                topic="быт",
+            )
+        )
         await make_due(session_factory)
 
         await send(llm_dispatcher, bot, "/review", update_id=20)
@@ -457,7 +464,7 @@ class TestReview:
         async with session_factory() as check:
             review = (await check.scalars(select(Review))).one()
             assert review.rating is ReviewRating.EASY
-        assert llm.calls[-1]["purpose"] == "check_answer"
+        assert [call["purpose"] for call in llm.calls] == ["check_answer", "suggest_words"]
 
     async def test_the_dont_know_button_is_again(
         self,

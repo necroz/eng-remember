@@ -29,6 +29,7 @@ __all__ = [
     "QUESTIONS_KEY",
     "QUESTION_INDEX_KEY",
     "QUESTION_KEY",
+    "REVIEW_LANGUAGE_KEY",
     "ROUND_KEY",
     "SESSION_KEY",
     "SESSION_LIMIT_KEY",
@@ -76,6 +77,9 @@ SHOWN_CARD_KEY = "shown_card"
 FRONT_MESSAGE_KEY = "front_message"
 ANSWERING_KEY = "answering"
 ANSWERED_KEY = "answered"
+# The language of the card answered last in this run: a suggestion offered when
+# the run ends early stays in the language the learner was just practising.
+REVIEW_LANGUAGE_KEY = "review_language"
 SESSION_KEY = "review_session"
 # How many cards this run may answer. Chosen when the run starts and kept for
 # its whole life: the queue is rebuilt after every answer, so without a stored
