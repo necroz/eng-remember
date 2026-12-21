@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from aiogram.types import (
+    InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
@@ -18,7 +19,10 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from eng_remember.bot import texts
 from eng_remember.bot.callbacks import (
+    CardEditCB,
+    CardEditStepCB,
     ClarifyCB,
+    DeckCB,
     FileImportCB,
     ImportCB,
     LeechCB,
@@ -29,9 +33,15 @@ from eng_remember.bot.callbacks import (
     SuggestCB,
 )
 from eng_remember.models.card import Card
+from eng_remember.models.deck import Deck
 
 __all__ = [
+    "card_edit",
+    "card_edit_step",
     "clarification",
+    "deck_delete_confirm",
+    "deck_manager",
+    "deck_rename_cancel",
     "empty_keyboard",
     "file_import_confirm",
     "import_confirm",
@@ -39,11 +49,17 @@ __all__ = [
     "level_menu",
     "main_menu",
     "paused_cards",
+    "practice_labels",
     "practice_offer",
     "practice_options",
     "review_prompt",
     "suggestion_actions",
 ]
+
+# Telegram caps a button's text at 64 bytes, and a label is measured in bytes:
+# two Cyrillic characters take four. 60 leaves room for the numbering suffix.
+OPTION_BYTE_LIMIT = 60
+_ELLIPSIS = "…"
 
 
 def main_menu() -> ReplyKeyboardMarkup:
@@ -59,12 +75,14 @@ def main_menu() -> ReplyKeyboardMarkup:
     )
 
 
-def import_confirm(count: int, *, offer_more: bool = False) -> InlineKeyboardMarkup:
+def import_confirm(count: int, *, token: str, offer_more: bool = False) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text=f"✅ Сохранить ({count})", callback_data=ImportCB(action="confirm"))
+    builder.button(
+        text=f"✅ Сохранить ({count})", callback_data=ImportCB(action="confirm", token=token)
+    )
     if offer_more:
-        builder.button(text="🔄 Ещё слова", callback_data=ImportCB(action="more"))
-    builder.button(text="❌ Отмена", callback_data=ImportCB(action="cancel"))
+        builder.button(text="🔄 Ещё слова", callback_data=ImportCB(action="more", token=token))
+    builder.button(text="❌ Отмена", callback_data=ImportCB(action="cancel", token=token))
     builder.adjust(1)
     return builder.as_markup()
 
@@ -84,11 +102,11 @@ def clarification(options: list[str]) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def file_import_confirm() -> InlineKeyboardMarkup:
+def file_import_confirm(*, token: str) -> InlineKeyboardMarkup:
     """Confirmation of a CSV batch: exactly the same yes/no shape as capture."""
     builder = InlineKeyboardBuilder()
-    builder.button(text="✅ Сохранить", callback_data=FileImportCB(action="confirm"))
-    builder.button(text="❌ Отмена", callback_data=FileImportCB(action="cancel"))
+    builder.button(text="✅ Сохранить", callback_data=FileImportCB(action="confirm", token=token))
+    builder.button(text="❌ Отмена", callback_data=FileImportCB(action="cancel", token=token))
     builder.adjust(1)
     return builder.as_markup()
 
@@ -157,6 +175,67 @@ def leech_menu(card_id: int) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def deck_manager(decks: Sequence[Deck]) -> InlineKeyboardMarkup:
+    """One row per deck: rename on the left, delete on the right.
+
+    The same cap as the list itself: a button for a deck the message does not
+    show would be a row the learner cannot match to what it does.
+    """
+    builder = InlineKeyboardBuilder()
+    for deck in list(decks)[: texts.PREVIEW_DECKS]:
+        buttons = [
+            InlineKeyboardButton(
+                text=_truncate_utf8(f"✏️ {deck.name}", OPTION_BYTE_LIMIT),
+                callback_data=DeckCB(action="rn", deck_id=deck.id).pack(),
+            )
+        ]
+        if not deck.is_default:
+            # The default deck cannot be deleted; a button that can only refuse
+            # is a dead end, so it is not drawn at all.
+            buttons.append(
+                InlineKeyboardButton(
+                    text="🗑",
+                    callback_data=DeckCB(action="dl", deck_id=deck.id).pack(),
+                )
+            )
+        builder.row(*buttons)
+    return builder.as_markup()
+
+
+def deck_delete_confirm(deck_id: int) -> InlineKeyboardMarkup:
+    """Deleting a deck takes its words with it: one deliberate tap, or none."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🗑 Удалить", callback_data=DeckCB(action="ok", deck_id=deck_id))
+    builder.button(text="❌ Отмена", callback_data=DeckCB(action="dc", deck_id=deck_id))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def deck_rename_cancel(deck_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="❌ Отмена", callback_data=DeckCB(action="rc", deck_id=deck_id))
+    return builder.as_markup()
+
+
+def card_edit(card_id: int) -> InlineKeyboardMarkup:
+    """The single action a graded card offers: fix what the answer revealed."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Правка", callback_data=CardEditCB(card_id=card_id))
+    return builder.as_markup()
+
+
+def card_edit_step(card_id: int) -> InlineKeyboardMarkup:
+    """Skip, save now, or leave: a step must never be a dead end."""
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="⏭ Пропустить", callback_data=CardEditStepCB(action="skip", card_id=card_id)
+    )
+    builder.button(text="✅ Готово", callback_data=CardEditStepCB(action="finish", card_id=card_id))
+    builder.button(text="✖️ Отмена", callback_data=CardEditStepCB(action="cancel", card_id=card_id))
+    builder.adjust(2, 1)
+    return builder.as_markup()
+
+
 def paused_cards(cards: Sequence[Card]) -> InlineKeyboardMarkup:
     """One button per paused word, labelled with the word itself."""
     builder = InlineKeyboardBuilder()
@@ -179,13 +258,51 @@ def practice_offer() -> InlineKeyboardMarkup:
 def practice_options(options: Sequence[str], *, token: int, question: int) -> InlineKeyboardMarkup:
     """One button per translation; the payload carries indices, not text."""
     builder = InlineKeyboardBuilder()
-    for index, option in enumerate(options):
+    for index, label in enumerate(practice_labels(options)):
         builder.button(
-            text=option[:40],
+            text=label,
             callback_data=PracticeCB(action="answer", token=token, question=question, option=index),
         )
     builder.adjust(1)
     return builder.as_markup()
+
+
+def practice_labels(options: Sequence[str]) -> list[str]:
+    """Button labels that fit Telegram's byte cap and stay distinguishable.
+
+    Two translations that share a long prefix are cut to the same text, which
+    would read as one answer offered twice. A repeated label (including one that
+    happens to equal an already-numbered label) gets a number attached, on top
+    of the same cut, so every final label is unique within the budget.
+    """
+    labels = [_truncate_utf8(option, OPTION_BYTE_LIMIT) for option in options]
+    used: set[str] = set()
+    result: list[str] = []
+    for option, label in zip(options, labels, strict=True):
+        candidate = label
+        counter = 1
+        while candidate in used:
+            counter += 1
+            suffix = f" ({counter})"
+            budget = OPTION_BYTE_LIMIT - len(suffix.encode("utf-8"))
+            candidate = _truncate_utf8(option, budget) + suffix
+        used.add(candidate)
+        result.append(candidate)
+    return result
+
+
+def _truncate_utf8(text: str, limit: int) -> str:
+    """Cut ``text`` to at most ``limit`` UTF-8 bytes, never inside a character."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text
+    ellipsis_bytes = len(_ELLIPSIS.encode("utf-8"))
+    if limit < ellipsis_bytes:
+        # No room for the ellipsis itself: cut to the raw budget, no marker.
+        return encoded[:limit].decode("utf-8", errors="ignore")
+    room = limit - ellipsis_bytes
+    cut = encoded[:room].decode("utf-8", errors="ignore").rstrip()
+    return cut + _ELLIPSIS
 
 
 def suggestion_actions(suggestion_id: int, *, allow_another: bool) -> InlineKeyboardMarkup:

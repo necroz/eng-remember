@@ -29,6 +29,35 @@ def test_matches_keeps_latin_diacritics_significant() -> None:
     assert not matches("cafe", "café", "fra")
 
 
+def test_apostrophes_do_not_decide_an_answer() -> None:
+    """A learner typing "dont" means "don't": no model call for a dropped mark."""
+    assert matches("dont", "don't")
+    assert matches("don’t", "don't")
+    assert matches("don't know", "dont know")
+    assert normalize("don’t") == normalize("don't") == "dont"
+
+
+def test_apostrophe_folding_can_collide_real_words() -> None:
+    """A documented cost of deleting apostrophes rather than spacing them."""
+    assert normalize("we’re") == normalize("were")
+    assert normalize("it’s") == normalize("its")
+
+
+def test_listed_meanings_in_another_order_are_correct() -> None:
+    """A gloss lists words; repeating them in reverse order is the same answer."""
+    assert matches("сырой влажный", "влажный, сырой")
+    assert matches("сырой, влажный", "влажный, сырой")
+    assert matches("влажный сырой", "влажный, сырой")
+    assert matches("влажный", "влажный, сырой")
+    assert matches("сырой", "влажный, сырой")
+
+
+def test_the_word_list_does_not_accept_extra_or_repeated_words() -> None:
+    assert not matches("сырой тёплый", "влажный, сырой")
+    assert not matches("очень влажный", "влажный, сырой")
+    assert not matches("влажный влажный", "влажный, сырой")
+
+
 def test_normalize_does_not_convert_chinese_variants() -> None:
     assert normalize("书", "cmn") != normalize("書", "cmn")
 

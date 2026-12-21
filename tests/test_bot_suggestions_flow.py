@@ -21,7 +21,7 @@ from eng_remember.repositories.suggestions import draft_from_dict
 from eng_remember.services.container import Services
 from tests.conftest import RecordingSession, make_due
 from tests.factories import ScriptedClient, card_payload, expansion_payload
-from tests.test_bot_flow import send, tap
+from tests.helpers import send, tap
 
 
 async def seed_due_words(

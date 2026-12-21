@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import gzip
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import structlog
 from structlog.testing import capture_logs
 
 from eng_remember.config import SuggestionSettings
@@ -30,6 +32,25 @@ from eng_remember.utils.time import local_day_start
 from tests.factories import ScriptedClient, card_payload, expansion_payload
 
 MOMENT = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_suggestions_logger(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep capture_logs working after entry-point tests configure structlog.
+
+    ``test_remind_entrypoint`` calls ``configure_logging`` in-process, leaving
+    ``cache_logger_on_first_use=True`` behind; without a fresh uncached proxy
+    a module logger used outside ``capture_logs`` would be bound before the
+    capture window opens.
+    """
+    structlog.reset_defaults()
+    monkeypatch.setattr(
+        "eng_remember.services.suggestions.log",
+        structlog.get_logger("eng_remember.services.suggestions"),
+    )
+    yield
+    structlog.reset_defaults()
+
 
 FREQUENCY_ENG = [
     "the",

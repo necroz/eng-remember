@@ -1,7 +1,7 @@
 """word suggestions
 
 Revision ID: 4b59c9069799
-Revises: b7c1d9e4f2a3
+Revises: c5a1d7e2b804
 Create Date: 2026-12-21 11:41:35.577714
 
 """
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "4b59c9069799"
-down_revision: str | None = "b7c1d9e4f2a3"
+down_revision: str | None = "c5a1d7e2b804"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

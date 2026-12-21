@@ -32,7 +32,7 @@ from tests.factories import (
     card_payload,
     expansion_payload,
 )
-from tests.test_bot_flow import tap
+from tests.helpers import tap
 
 
 def last_callback_answer(recording: RecordingSession) -> AnswerCallbackQuery:

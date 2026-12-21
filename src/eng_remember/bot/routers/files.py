@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+from secrets import token_hex
 
 import structlog
 from aiogram import Bot, F, Router
@@ -24,6 +25,7 @@ from eng_remember.bot.states import (
     FILE_ROWS_KEY,
     FILE_SKIPPED_KEY,
     FILE_UNTRANSLATED_KEY,
+    IMPORT_PREVIEW_TOKEN_KEY,
     ImportFile,
 )
 from eng_remember.domain.enums import CardDirection
@@ -33,6 +35,7 @@ from eng_remember.domain.languages import (
     detect_script_language,
     resolve_language,
 )
+from eng_remember.domain.term_match import fold_term
 from eng_remember.errors import LlmError
 from eng_remember.models.user import User
 from eng_remember.repositories.cards import CardDraft
@@ -42,7 +45,7 @@ from eng_remember.services.csv_io import (
     MAX_FILE_BYTES,
     CsvParseResult,
     CsvRow,
-    cards_to_csv,
+    cards_to_csv_parts,
     parse_cards_csv,
 )
 from eng_remember.services.llm.schema import ParsedCard
@@ -66,16 +69,24 @@ def build_router() -> Router:
     async def export_cards(message: Message, user: User, services: Services) -> None:
         # Forward cards only: a word is a pair in the database, but one row in
         # the file — a round-trip recreates the pair from the forward side.
+        # One extra card makes truncation visible without a second query.
         cards = await services.cards.list_for_user(
-            user.id, limit=EXPORT_LIMIT, direction=CardDirection.FORWARD
+            user.id, limit=EXPORT_LIMIT + 1, direction=CardDirection.FORWARD
         )
+        total = len(cards)
+        if total > EXPORT_LIMIT:
+            cards = cards[:EXPORT_LIMIT]
+            total = await services.cards.count_for_user(user.id, direction=CardDirection.FORWARD)
         decks = await services.decks.list_for_user(user.id)
         names = {deck.id: deck.name for deck in decks}
-        content = cards_to_csv(cards, deck_names=names).encode("utf-8-sig")
-        await message.answer_document(
-            BufferedInputFile(content, filename=f"eng-remember-{utcnow():%Y-%m-%d}.csv"),
-            caption=texts.file_export_caption(len(cards)),
-        )
+        parts = cards_to_csv_parts(cards, deck_names=names)
+        basename = f"eng-remember-{utcnow():%Y-%m-%d}"
+        for index, content in enumerate(parts, start=1):
+            suffix = f"-{index}-of-{len(parts)}" if len(parts) > 1 else ""
+            await message.answer_document(
+                BufferedInputFile(content, filename=f"{basename}{suffix}.csv"),
+                caption=texts.file_export_caption(len(cards), total, part=index, parts=len(parts)),
+            )
 
     @router.message(Command("import"))
     async def import_help(message: Message) -> None:
@@ -97,7 +108,12 @@ def build_router() -> Router:
             await message.answer(texts.file_import_prompt(), reply_markup=keyboards.main_menu())
             return
 
-        await state.clear()
+        # Telegram usually reports the size, and a file this big cannot pass
+        # the limit below — refusing it here avoids a pointless download.
+        if document.file_size is not None and document.file_size > MAX_FILE_BYTES:
+            await message.answer(texts.file_import_too_big(), reply_markup=keyboards.main_menu())
+            return
+
         payload = await _read_document(bot, document)
         if len(payload) > MAX_FILE_BYTES:
             await message.answer(texts.file_import_too_big(), reply_markup=keyboards.main_menu())
@@ -118,6 +134,11 @@ def build_router() -> Router:
             await message.answer(texts.file_import_empty(), reply_markup=keyboards.main_menu())
             return
 
+        # Only a file that made it through validation replaces the current
+        # flow: a refused or unreadable attachment must leave an active review
+        # exactly where it was.
+        await state.clear()
+        token = token_hex(8)
         await state.set_state(ImportFile.confirming)
         await state.update_data(
             {
@@ -126,6 +147,7 @@ def build_router() -> Router:
                 FILE_DUPLICATES_KEY: duplicates,
                 FILE_UNTRANSLATED_KEY: untranslated,
                 FILE_FILLED_KEY: filled,
+                IMPORT_PREVIEW_TOKEN_KEY: token,
             }
         )
         await message.answer(
@@ -136,20 +158,25 @@ def build_router() -> Router:
                 skipped=parsed.skipped,
                 filled=filled,
             ),
-            reply_markup=keyboards.file_import_confirm(),
+            reply_markup=keyboards.file_import_confirm(token=token),
         )
 
     @router.callback_query(FileImportCB.filter(F.action == "confirm"))
     async def confirm_import(
         query: CallbackQuery,
+        callback_data: FileImportCB,
         bot: Bot,
         user: User,
         services: Services,
         state: FSMContext,
     ) -> None:
-        data = await state.get_data()
+        data = await rendering.preview_data(
+            query, state, ImportFile.confirming, callback_data.token
+        )
+        if data is None:
+            return
         rows = _rows_from_state(data.get(FILE_ROWS_KEY))
-        if await state.get_state() != ImportFile.confirming.state or not rows:
+        if not rows:
             await query.answer(texts.stale_button(), show_alert=True)
             return
 
@@ -167,13 +194,16 @@ def build_router() -> Router:
     @router.callback_query(FileImportCB.filter(F.action == "cancel"))
     async def cancel_import(
         query: CallbackQuery,
+        callback_data: FileImportCB,
         bot: Bot,
         state: FSMContext,
     ) -> None:
         # Only the live confirmation owns cancel: an old button from a spent
         # preview must not clear whatever flow is active now.
-        if await state.get_state() != ImportFile.confirming.state:
-            await query.answer(texts.stale_button(), show_alert=True)
+        if (
+            await rendering.preview_data(query, state, ImportFile.confirming, callback_data.token)
+            is None
+        ):
             return
         await state.clear()
         await query.answer()
@@ -242,8 +272,8 @@ async def _prepare_rows(
 
     for row in cleaned:
         language = row.language or DEFAULT_LANGUAGE
-        key = (language, row.term.casefold())
-        if key in seen or row.term.casefold() in known_by_language.get(language, set()):
+        key = (language, fold_term(row.term))
+        if key in seen or fold_term(row.term) in known_by_language.get(language, set()):
             duplicates += 1
             continue
         seen.add(key)
@@ -273,7 +303,7 @@ async def _prepare_rows(
                 log.warning("file_import_translation_failed", error=str(exc))
                 mapping = {}
             for index in batch:
-                translated = mapping.get(rows[index].term.casefold())
+                translated = mapping.get(fold_term(rows[index].term))
                 if translated:
                     rows[index] = replace_translation(rows[index], translated)
                     filled += 1

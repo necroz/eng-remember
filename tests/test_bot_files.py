@@ -19,7 +19,7 @@ from eng_remember.services.csv_io import MAX_FILE_BYTES
 from eng_remember.utils.time import utcnow
 from tests.conftest import RecordingSession, make_due
 from tests.factories import ScriptedClient, make_document_update
-from tests.test_bot_flow import send, tap
+from tests.helpers import send, tap
 
 CSV_TEXT = "run;бежать;;;;;sport|basic;Бег\nswim;плавать;;\n"
 
@@ -48,9 +48,18 @@ async def send_file(
     bot: Bot,
     *,
     file_name: str = "words.csv",
+    file_size: int | None = None,
     update_id: int = 5,
 ) -> None:
-    await dispatcher.feed_update(bot, make_document_update(file_name, update_id=update_id))
+    update = make_document_update(file_name, update_id=update_id)
+    if file_size is not None:
+        message = update.message
+        assert message is not None and message.document is not None
+        document = message.document.model_copy(update={"file_size": file_size})
+        update = update.model_copy(
+            update={"message": message.model_copy(update={"document": document})}
+        )
+    await dispatcher.feed_update(bot, update)
 
 
 def button_data(recording: RecordingSession, needle: str) -> str:
@@ -93,6 +102,69 @@ async def test_export_sends_a_csv_file(
     assert "run;бежать" in content
     assert content.count("run;бежать") == 1  # one row per word, not per card
     assert "Бег" in content
+
+
+async def test_export_caption_mentions_truncation(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    services: Services,
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for term in ("one", "two", "three"):
+        await services.card_service.add_draft(user, CardDraft(term=term, translation=term))
+    await services.commit()
+    monkeypatch.setattr("eng_remember.bot.routers.files.EXPORT_LIMIT", 2)
+
+    await send(dispatcher, bot, "/export", update_id=100)
+
+    method = recording.requests[-1]
+    assert isinstance(method, SendDocument)
+    assert "из 3" in (method.caption or "")
+
+
+async def test_exported_parts_can_be_imported_one_after_another(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    services: Services,
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    monkeypatch.setattr("eng_remember.services.csv_io.MAX_ROWS", 2)
+    deck = await services.decks.create(user.id, "Французский")
+    words = {"bonjour": "здравствуйте", "pomme": "яблоко", "maison": "дом"}
+    for term, translation in words.items():
+        draft = CardDraft(term=term, translation=translation, language="fra", tags=("base",))
+        await services.card_service.add_draft(user, draft, deck=deck)
+    await services.commit()
+
+    await send(dispatcher, bot, "/export", update_id=100)
+    docs = [method for method in recording.requests if isinstance(method, SendDocument)]
+    assert len(docs) == 2
+    assert "Часть 1 из 2" in (docs[0].caption or "")
+    assert "Часть 2 из 2" in (docs[1].caption or "")
+    await services.cards.delete_all(user.id)
+    await services.commit()
+
+    for index, method in enumerate(docs):
+        document = method.document
+        assert isinstance(document, BufferedInputFile)
+        assert document.filename and document.filename.endswith(f"-{index + 1}-of-2.csv")
+        patch_file(monkeypatch, document.data)
+        await send_file(dispatcher, bot, file_name=document.filename, update_id=101 + 2 * index)
+        confirm = button_data(recording, "fi:confirm:")
+        await tap(dispatcher, bot, confirm, update_id=102 + 2 * index)
+
+    async with session_factory() as check:
+        cards = (await check.scalars(select(Card))).all()
+    assert len(cards) == 6
+    assert {card.term: card.translation for card in cards} == words
+    assert all(
+        (card.language, card.tags, card.deck_id) == ("fra", ["base"], deck.id) for card in cards
+    )
 
 
 async def test_import_command_explains_the_format(
@@ -384,6 +456,54 @@ async def test_a_too_big_file_is_refused(
         assert (await check.scalars(select(Card))).all() == []
 
 
+async def test_oversized_document_rejected_before_download(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    monkeypatch: pytest.MonkeyPatch,
+    services: Services,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await seed_due_card(services, user, session_factory)
+    await send(dispatcher, bot, "/review", update_id=100)
+    assert "run" in recording.last_text()
+
+    async def fail_read(bot: Bot, document: object) -> bytes:
+        raise AssertionError("an oversized file must not be downloaded")
+
+    monkeypatch.setattr("eng_remember.bot.routers.files._read_document", fail_read)
+
+    await send_file(dispatcher, bot, file_size=MAX_FILE_BYTES + 1, update_id=5)
+
+    assert "большой" in recording.last_text()
+    # The active review must survive a refused import.
+    await send(dispatcher, bot, "бежать", update_id=102, date=utcnow())
+    assert any("Дальше через" in text for text in recording.sent_texts())
+
+
+async def test_an_unreadable_file_does_not_break_a_review(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    monkeypatch: pytest.MonkeyPatch,
+    services: Services,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await seed_due_card(services, user, session_factory)
+    await send(dispatcher, bot, "/review", update_id=100)
+    assert "run" in recording.last_text()
+    patch_file(monkeypatch, "run;бежать\n".encode("utf-16"))
+
+    await send_file(dispatcher, bot)
+
+    assert "прочитать" in recording.last_text()
+    # A file that never became an import leaves the review where it was.
+    await send(dispatcher, bot, "бежать", update_id=102, date=utcnow())
+    assert any("Дальше через" in text for text in recording.sent_texts())
+
+
 async def test_an_empty_file_says_so(
     dispatcher: Dispatcher,
     bot: Bot,
@@ -436,7 +556,7 @@ async def test_a_stale_cancel_does_not_break_another_flow(
     await send(dispatcher, bot, "/review", update_id=100)
     assert "run" in recording.last_text()
 
-    await tap(dispatcher, bot, FileImportCB(action="cancel").pack(), update_id=101)
+    await tap(dispatcher, bot, FileImportCB(action="cancel", token="old").pack(), update_id=101)
 
     assert last_callback_answer(recording).show_alert
 
@@ -473,4 +593,4 @@ async def test_a_utf16_file_is_refused(
 
 
 def test_confirm_callback_shape() -> None:
-    assert FileImportCB(action="confirm").pack() == "fi:confirm"
+    assert FileImportCB(action="confirm", token="preview").pack() == "fi:confirm:preview"

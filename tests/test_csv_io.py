@@ -6,8 +6,10 @@ from datetime import UTC, datetime
 
 from eng_remember.models.card import Card
 from eng_remember.services.csv_io import (
+    MAX_FILE_BYTES,
     MAX_ROWS,
     cards_to_csv,
+    cards_to_csv_parts,
     parse_cards_csv,
 )
 
@@ -71,6 +73,40 @@ def test_a_french_card_exports_its_language() -> None:
     assert text.splitlines()[1].endswith(";fra")
 
 
+def test_export_parts_respect_import_row_limit() -> None:
+    cards = [
+        make_card(f"mot {index}", "слово", language="fra", tags=["base", "vocab"])
+        for index in range(MAX_ROWS + 1)
+    ]
+
+    assert len(cards_to_csv_parts(cards[:-1])) == 1
+    parts = cards_to_csv_parts(cards, deck_names={1: "Французский"})
+    parsed = [parse_cards_csv(part.decode("utf-8-sig")) for part in parts]
+
+    assert [len(part.rows) for part in parsed] == [MAX_ROWS, 1]
+    assert all(part.skipped == 0 for part in parsed)
+    rows = [row for part in parsed for row in part.rows]
+    assert [row.term for row in rows] == [card.term for card in cards]
+    assert all(
+        (row.translation, row.language, row.tags, row.deck)
+        == ("слово", "fra", ("base", "vocab"), "Французский")
+        for row in rows
+    )
+
+
+def test_export_parts_respect_encoded_file_size() -> None:
+    cards = [make_card(f"word {index}", "слово", notes="語" * 1000) for index in range(350)]
+
+    parts = cards_to_csv_parts(cards)
+
+    assert len(parts) == 2
+    assert all(len(part) <= MAX_FILE_BYTES for part in parts)
+    assert all(part.decode("utf-8-sig").splitlines()[0] == HEADER for part in parts)
+    rows = [row for part in parts for row in parse_cards_csv(part.decode("utf-8-sig")).rows]
+    assert [row.term for row in rows] == [card.term for card in cards]
+    assert all(row.notes == "語" * 1000 for row in rows)
+
+
 def test_an_old_eight_column_file_has_no_language() -> None:
     parsed = parse_cards_csv("run;бежать\n")
 
@@ -102,6 +138,77 @@ def test_parse_accepts_comma_and_tab_delimiters() -> None:
 
     assert [row.term for row in comma.rows] == ["run", "swim"]
     assert [row.term for row in tab.rows] == ["run", "swim"]
+
+
+def test_sniff_semicolon_with_commas_in_translation() -> None:
+    """Commas inside translations must not turn a semicolon file into a comma one."""
+    parsed = parse_cards_csv(
+        "hello;привет, здравствуйте, дорогой\nrun;бежать, спешить\nhouse;дом, жилище\n"
+    )
+
+    assert [row.term for row in parsed.rows] == ["hello", "run", "house"]
+    assert parsed.rows[0].translation == "привет, здравствуйте, дорогой"
+    assert parsed.rows[1].translation == "бежать, спешить"
+
+
+def test_sniff_prefers_semicolon_when_counts_tie() -> None:
+    parsed = parse_cards_csv("first;one,two\nsecond;three,four\n")
+
+    assert [row.term for row in parsed.rows] == ["first", "second"]
+    assert parsed.rows[0].translation == "one,two"
+
+
+def test_sniff_falls_back_to_tab_last_when_counts_tie() -> None:
+    """Documented tie-break order: semicolon, comma, tab.
+
+    Both comma and tab split these rows into the same shape, so the earlier
+    delimiter in the order wins and the tab stays inside the translation.
+    """
+    parsed = parse_cards_csv("run,b\tc\nswim,п\tл\n")
+
+    assert [row.term for row in parsed.rows] == ["run", "swim"]
+    assert parsed.rows[0].translation == "b\tc"
+
+
+def test_ragged_rows_are_padded_or_truncated_per_record() -> None:
+    """A file with differing column counts still parses every row.
+
+    Short rows are padded with empty fields and extra cells are ignored; the
+    semicolon delimiter wins because the majority of records agree on it.
+    """
+    parsed = parse_cards_csv(
+        "run;бежать;бег\nswim;плавать\nhouse;дом;дом;сущ;пример;заметка;tag;колода;eng;лишнее\n"
+    )
+
+    assert [row.term for row in parsed.rows] == ["run", "swim", "house"]
+    assert parsed.rows[1].translation == "плавать"
+    assert parsed.rows[1].transcription is None
+    assert parsed.rows[2].part_of_speech == "сущ"
+    assert parsed.rows[2].language == "eng"
+
+
+def test_multiline_notes_roundtrip() -> None:
+    """Notes holding newlines and commas survive export and the next import."""
+    notes = "раз, два, три\nчетыре, пять, шесть\nсемь, восемь, девять\nдесять, одиннадцать"
+    card = make_card("run", "бежать", notes=notes)
+
+    parsed = parse_cards_csv(cards_to_csv([card]))
+
+    assert len(parsed.rows) == 1
+    row = parsed.rows[0]
+    assert row.term == "run"
+    assert row.translation == "бежать"
+    assert row.notes == notes
+
+
+def test_sniff_comma_file_with_a_multiline_field() -> None:
+    """Continuation lines of a quoted field must not hide the real delimiter."""
+    text = 'run,бежать\nswim,"плавать\nочень\nхорошо\nсильно\nбыстро"\nhouse,дом\n'
+
+    parsed = parse_cards_csv(text)
+
+    assert [row.term for row in parsed.rows] == ["run", "swim", "house"]
+    assert parsed.rows[0].translation == "бежать"
 
 
 def test_parse_handles_bom_and_header() -> None:
