@@ -51,6 +51,8 @@ class WordExplorer:
         known: list[str] | None = None,
         level: str | None = None,
         language: str = DEFAULT_LANGUAGE,
+        prefer_frequent: bool = False,
+        purpose: str = PURPOSE_EXPAND,
         user_id: int | None = None,
     ) -> ExpansionResponse:
         """Ask for words. Raises :class:`LlmNotConfiguredError` without a model.
@@ -64,7 +66,7 @@ class WordExplorer:
             raise LlmNotConfiguredError("word discovery needs a configured LLM")
 
         response = await llm.complete_json(
-            purpose=PURPOSE_EXPAND,
+            purpose=purpose,
             system=EXPANSION_SYSTEM_PROMPT,
             user=build_expansion_prompt(
                 topic=topic,
@@ -74,6 +76,7 @@ class WordExplorer:
                 known=list(known or [])[:KNOWN_TERMS_IN_PROMPT],
                 level=level,
                 language=language,
+                prefer_frequent=prefer_frequent,
             ),
             schema=ExpansionResponse,
             user_id=user_id,

@@ -356,13 +356,15 @@ def build_expansion_prompt(
     known: list[str],
     level: str | None = None,
     language: str = DEFAULT_LANGUAGE,
+    prefer_frequent: bool = False,
 ) -> str:
     """Assemble the expansion request.
 
     ``known`` is capped by the caller: the learner's whole collection would
     dominate the prompt, and duplicates are dropped in code anyway. Level
     guidance is absent in source-text mode: there the only rule that matters is
-    "words from this text", and a level would argue with it.
+    "words from this text", and a level would argue with it. Suggestion offers
+    pass ``prefer_frequent`` to ask for words the learner will actually meet.
     """
     parts: list[str] = [f"Find {count} words.", _target_language_line(language)]
 
@@ -389,6 +391,11 @@ def build_expansion_prompt(
             )
     if known:
         parts.append("Already known, must not be returned: " + ", ".join(known))
+    if prefer_frequent:
+        parts.append(
+            "Prefer common, frequent words the learner will actually meet; "
+            "the app will rank candidates by frequency."
+        )
     return "\n\n".join(parts)
 
 

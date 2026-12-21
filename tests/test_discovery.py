@@ -355,6 +355,59 @@ class TestExpansionLanguage:
         assert response.cards[0].language == "fra"
 
 
+class TestSuggestionPrompting:
+    def test_the_frequent_words_line_is_opt_in(self) -> None:
+        default = build_expansion_prompt(
+            topic="медицина",
+            context_text=None,
+            seeds=[],
+            count=5,
+            known=[],
+            level="B1",
+        )
+        enabled = build_expansion_prompt(
+            topic="медицина",
+            context_text=None,
+            seeds=[],
+            count=5,
+            known=[],
+            level="B1",
+            prefer_frequent=True,
+        )
+
+        assert "Prefer common, frequent words" not in default
+        assert (
+            "Prefer common, frequent words the learner will actually meet; "
+            "the app will rank candidates by frequency."
+        ) in enabled
+
+    async def test_discovery_passes_the_purpose_and_frequency_guidance_to_the_model(
+        self, discovery: DiscoveryService, user: User, llm: ScriptedClient
+    ) -> None:
+        llm.push_expand(expansion_payload([card_payload("house", "дом")], topic="быт"))
+
+        await discovery.expand(
+            user,
+            topic="быт",
+            count=1,
+            prefer_frequent=True,
+            purpose="suggest_words",
+        )
+
+        assert llm.calls[-1]["purpose"] == "suggest_words"
+        assert "Prefer common, frequent words" in llm.last_prompt()
+
+    async def test_discovery_keeps_the_default_purpose_without_the_flag(
+        self, discovery: DiscoveryService, user: User, llm: ScriptedClient
+    ) -> None:
+        llm.push_expand(expansion_payload([card_payload("house", "дом")], topic="быт"))
+
+        await discovery.expand(user, topic="быт", count=1)
+
+        assert llm.calls[-1]["purpose"] == "expand_words"
+        assert "Prefer common, frequent words" not in llm.last_prompt()
+
+
 class TestLevelGuidance:
     def test_the_topic_prompt_names_the_learners_level(self) -> None:
         prompt = build_expansion_prompt(

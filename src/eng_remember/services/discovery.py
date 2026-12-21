@@ -91,6 +91,9 @@ class DiscoveryService:
         count: int | None = None,
         exclude: Sequence[str] = (),
         language: str = DEFAULT_LANGUAGE,
+        level: str | None = None,
+        prefer_frequent: bool = False,
+        purpose: str = "expand_words",
         user_id: int | None = None,
     ) -> DiscoveryResult:
         """Ask the model for words and keep only the ones that hold up.
@@ -99,6 +102,8 @@ class DiscoveryService:
         the learner asks for another round from a batch still on screen, where
         naming the rejected words would only anchor the next answer to them.
         ``language`` scopes both the known-word check and the source-text check.
+        ``level`` overrides ``user.level`` when the caller derived a profile level
+        from the learner's cards.
         """
         target = resolve_target_language(language)
         wanted = self.resolve_count(count)
@@ -124,8 +129,10 @@ class DiscoveryService:
             context_text=context,
             seeds=seed_terms,
             known=sorted(existing)[:_KNOWN_HINTS],
-            level=user.level,
+            level=level if level is not None else user.level,
             language=target,
+            prefer_frequent=prefer_frequent,
+            purpose=purpose,
             user_id=user_id if user_id is not None else user.id,
         )
 
