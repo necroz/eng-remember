@@ -157,6 +157,40 @@ class CardRepository:
         )
         return await self._session.scalar(stmt)
 
+    async def most_common_language(self, user_id: int) -> str | None:
+        """Language of most forward cards; ties pick the alphabetically first."""
+        stmt = (
+            select(Card.language, func.count(Card.id))
+            .where(
+                Card.user_id == user_id,
+                Card.direction == CardDirection.FORWARD,
+            )
+            .group_by(Card.language)
+            .order_by(func.count(Card.id).desc(), Card.language.asc())
+            .limit(1)
+        )
+        row = (await self._session.execute(stmt)).first()
+        return str(row[0]) if row is not None else None
+
+    async def forward_cards_for_language(
+        self,
+        user_id: int,
+        *,
+        language: str,
+        limit: int = 500,
+    ) -> list[Card]:
+        stmt = (
+            select(Card)
+            .where(
+                Card.user_id == user_id,
+                Card.direction == CardDirection.FORWARD,
+                Card.language == resolve_target_language(language),
+            )
+            .order_by(Card.id.desc())
+            .limit(limit)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     async def all_terms(
         self, user_id: int, *, limit: int = 5000, language: str | None = None
     ) -> set[str]:

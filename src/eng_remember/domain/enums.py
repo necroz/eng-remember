@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from enum import IntEnum, StrEnum
 
-__all__ = ["CardDirection", "CardState", "ReviewRating"]
+__all__ = ["CardDirection", "CardState", "ReviewRating", "SuggestionStatus"]
 
 
 class CardDirection(StrEnum):
@@ -28,6 +28,20 @@ class CardDirection(StrEnum):
     @property
     def flipped(self) -> CardDirection:
         return CardDirection.REVERSE if self is CardDirection.FORWARD else CardDirection.FORWARD
+
+
+class SuggestionStatus(StrEnum):
+    """Lifecycle of a new-word suggestion shown after a review run.
+
+    All outcomes close the suggestion; only ``dismissed`` ("not now") also
+    suppresses further offers until the end of the learner's local day.
+    """
+
+    OFFERED = "offered"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    DISMISSED = "dismissed"
+    DUPLICATE = "duplicate"
 
 
 class ReviewRating(IntEnum):

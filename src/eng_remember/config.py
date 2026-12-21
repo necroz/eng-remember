@@ -195,6 +195,28 @@ class DiscoverySettings(BaseModel):
     )
 
 
+class SuggestionSettings(BaseModel):
+    """When and how often the bot offers a new word after a review run."""
+
+    enabled: bool = True
+    threshold_cards: int = Field(
+        default=10,
+        ge=1,
+        description="Offer a word only after a session shorter than this many cards",
+    )
+    per_day: int = Field(
+        default=2,
+        ge=0,
+        description="Shown candidates per learner's local day; 0 disables suggestions",
+    )
+    candidates: int = Field(
+        default=8,
+        ge=1,
+        le=20,
+        description="Candidate words requested from the model per suggestion",
+    )
+
+
 class ReminderSettings(BaseModel):
     """When the bot is allowed to write first.
 
@@ -252,6 +274,7 @@ class Settings(BaseSettings):
     review: ReviewSettings = ReviewSettings()
     streak: StreakSettings = StreakSettings()
     discovery: DiscoverySettings = DiscoverySettings()
+    suggestions: SuggestionSettings = SuggestionSettings()
     reminders: ReminderSettings = ReminderSettings()
 
     @property

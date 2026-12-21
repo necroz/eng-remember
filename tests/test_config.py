@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from eng_remember.config import BotSettings, LlmSettings, ReviewSettings
+from eng_remember.config import (
+    BotSettings,
+    LlmSettings,
+    ReviewSettings,
+    Settings,
+    SuggestionSettings,
+)
 
 
 def test_twenty_updates_may_be_in_flight_per_process() -> None:
@@ -67,3 +73,39 @@ def test_the_easy_threshold_leaves_room_for_typing() -> None:
     bar sits at the fast-quartile mark instead of below the whole distribution.
     """
     assert ReviewSettings().easy_threshold_seconds == 10.0
+
+
+def test_suggestion_defaults_cover_the_planned_scenario() -> None:
+    suggestions = SuggestionSettings()
+
+    assert suggestions.enabled is True
+    assert suggestions.threshold_cards == 10
+    assert suggestions.per_day == 2
+    assert suggestions.candidates == 8
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"threshold_cards": 0},
+        {"per_day": -1},
+        {"candidates": 0},
+        {"candidates": 21},
+    ],
+)
+def test_suggestion_limits_reject_out_of_range_values(kwargs: dict[str, int]) -> None:
+    with pytest.raises(ValidationError):
+        SuggestionSettings(**kwargs)
+
+
+def test_suggestion_zero_per_day_is_valid_and_parsed_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SUGGESTIONS__PER_DAY", "0")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.suggestions.per_day == 0
+    assert settings.suggestions.enabled is True
+    assert settings.suggestions.threshold_cards == 10
+    assert settings.suggestions.candidates == 8
