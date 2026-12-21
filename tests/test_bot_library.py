@@ -301,4 +301,4 @@ async def test_rename_while_review_is_waiting_keeps_the_run(
     assert await deck_name(session_factory, deck.id) == "Чтиво"
 
     await send(dispatcher, bot, "бета", update_id=25, date=utcnow())
-    assert "Повторение завершено" in recording.last_text()
+    assert any("Повторение завершено" in (method.text or "") for method in recording.outbound)

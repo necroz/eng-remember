@@ -236,6 +236,23 @@ class CardRepository:
         row = (await self._session.execute(stmt)).first()
         return str(row[0]) if row is not None else None
 
+    async def most_common_cefr(self, user_id: int, *, language: str) -> str | None:
+        """Most frequent CEFR label among forward cards of one language."""
+        stmt = (
+            select(Card.cefr, func.count(Card.id))
+            .where(
+                Card.user_id == user_id,
+                Card.direction == CardDirection.FORWARD,
+                Card.language == resolve_target_language(language),
+                Card.cefr.is_not(None),
+            )
+            .group_by(Card.cefr)
+            .order_by(func.count(Card.id).desc(), Card.cefr.asc())
+            .limit(1)
+        )
+        row = (await self._session.execute(stmt)).first()
+        return str(row[0]) if row is not None else None
+
     async def forward_cards_for_language(
         self,
         user_id: int,

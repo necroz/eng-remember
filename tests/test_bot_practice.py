@@ -298,10 +298,15 @@ async def test_an_empty_review_queue_offers_practice(
 
     await send(dispatcher, bot, "/review", update_id=100)
 
-    offer = [
-        button for button in recording.last_buttons() if "pr:start" in (button.callback_data or "")
+    offers = [
+        button
+        for method in recording.outbound
+        if isinstance(markup := method.reply_markup, InlineKeyboardMarkup)
+        for row in markup.inline_keyboard
+        for button in row
+        if "pr:start" in (button.callback_data or "")
     ]
-    assert offer
+    assert offers
 
 
 async def test_too_few_cards_says_so(

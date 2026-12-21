@@ -34,6 +34,7 @@ from eng_remember.bot.states import (
     ImportFile,
     Practice,
     Review,
+    Suggestion,
     is_text_input_state,
 )
 from eng_remember.config import Settings
@@ -178,6 +179,7 @@ def test_text_input_states_are_the_text_consuming_flows() -> None:
                 CardEdit.translation.state,
                 CardEdit.example.state,
                 CardEdit.notes.state,
+                Suggestion.awaiting_translation.state,
             }
         )
         == TEXT_INPUT_STATES
@@ -188,6 +190,7 @@ def test_text_input_states_are_the_text_consuming_flows() -> None:
     assert is_text_input_state(CardEdit.translation.state)
     assert is_text_input_state(CardEdit.example.state)
     assert is_text_input_state(CardEdit.notes.state)
+    assert is_text_input_state(Suggestion.awaiting_translation.state)
     assert not is_text_input_state(AddWords.confirming.state)
     assert not is_text_input_state(ImportFile.confirming.state)
     assert not is_text_input_state(Practice.awaiting_answer.state)

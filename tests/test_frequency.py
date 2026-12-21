@@ -11,10 +11,14 @@ import pytest
 from eng_remember.repositories.cards import CardDraft
 from eng_remember.services.frequency import (
     FREQUENCY_LANGUAGES,
+    FrequencyCandidate,
     FrequencyIndex,
     choose_candidate,
+    choose_frequency_word,
+    frequency_index,
     normalize_frequency_term,
 )
+from eng_remember.services.stopwords import load_stopwords
 
 EXPECTED_FREQUENCY_LANGUAGES = {
     "eng",
@@ -136,6 +140,141 @@ def test_choose_candidate_returns_none_for_empty_input(tmp_path: Path) -> None:
     index = FrequencyIndex(data_dir=tmp_path)
 
     assert choose_candidate([], level="B1", index=index) is None
+
+
+def test_choose_candidate_drops_an_unlabelled_draft_when_the_band_has_a_match(
+    tmp_path: Path,
+) -> None:
+    _write_list(tmp_path, ["labelled", "unlabelled"])
+    index = FrequencyIndex(data_dir=tmp_path)
+    unlabelled = _draft("unlabelled", cefr=None)
+    labelled = _draft("labelled", cefr="B1")
+
+    assert choose_candidate([unlabelled, labelled], level="B1", index=index) is labelled
+
+
+def test_choose_candidate_does_not_filter_levels_when_no_level_is_known(tmp_path: Path) -> None:
+    _write_list(tmp_path, ["easy"])
+    index = FrequencyIndex(data_dir=tmp_path)
+
+    assert choose_candidate([_draft("easy", cefr="C2")], level=None, index=index) is not None
+
+
+def test_load_returns_a_read_only_mapping(tmp_path: Path) -> None:
+    _write_list(tmp_path, ["house"])
+    ranks = FrequencyIndex(data_dir=tmp_path).load("eng")
+
+    with pytest.raises(TypeError):
+        ranks["house"] = 1  # type: ignore[index]
+
+
+def test_load_caches_an_unsupported_language_as_empty(tmp_path: Path) -> None:
+    index = FrequencyIndex(data_dir=tmp_path)
+    reads: list[str] = []
+    original = index._read_bytes
+
+    def spy(code: str) -> bytes | None:
+        reads.append(code)
+        return original(code)
+
+    index._read_bytes = spy  # type: ignore[method-assign]
+
+    assert index.load("swh") == {}
+    assert index.load("sw") == {}
+    assert index.load("swh") == {}
+    assert reads == []
+
+
+def _words(count: int) -> list[str]:
+    words: list[str] = []
+    for number in range(count):
+        tail = ""
+        value = number
+        while True:
+            tail = chr(ord("a") + value % 26) + tail
+            value //= 26
+            if value == 0:
+                break
+        words.append(f"w{tail}")
+    return words
+
+
+def test_frequency_fallback_skips_stopwords_known_and_excluded(tmp_path: Path) -> None:
+    _write_list(tmp_path, ["the", "and", "house", "run", "book"])
+    index = FrequencyIndex(data_dir=tmp_path)
+
+    first = choose_frequency_word(index, "eng", stopwords={"the", "and"})
+    second = choose_frequency_word(
+        index,
+        "eng",
+        exclude={"House"},
+        stopwords={"the", "and"},
+    )
+    third = choose_frequency_word(
+        index,
+        "eng",
+        exclude={"HOUSE!", "run"},
+        stopwords={"the", "and"},
+    )
+
+    assert first == FrequencyCandidate(term="house", rank=3)
+    assert second == FrequencyCandidate(term="run", rank=4)
+    assert third == FrequencyCandidate(term="book", rank=5)
+
+
+def test_frequency_fallback_skips_non_words_and_tiny_tokens(tmp_path: Path) -> None:
+    _write_list(tmp_path, ["a", "123", "...", "ab", "word"])
+    index = FrequencyIndex(data_dir=tmp_path)
+
+    assert choose_frequency_word(index, "eng", stopwords=set()) == FrequencyCandidate(
+        term="ab", rank=3
+    )
+
+
+def test_frequency_fallback_prefers_the_level_band_with_fallback_to_all(
+    tmp_path: Path,
+) -> None:
+    _write_list(tmp_path, _words(1200))
+    index = FrequencyIndex(data_dir=tmp_path)
+
+    beginner = choose_frequency_word(index, "eng", level="A1", stopwords=set())
+    intermediate = choose_frequency_word(index, "eng", level="B1", stopwords=set())
+    advanced = choose_frequency_word(index, "eng", level="C2", stopwords=set())
+
+    assert beginner is not None and beginner.rank == 1
+    assert intermediate is not None and intermediate.rank == 300
+    assert advanced is not None and advanced.rank == 1
+
+
+def test_frequency_fallback_rejects_latin_noise_in_a_non_latin_language(
+    tmp_path: Path,
+) -> None:
+    _write_list(tmp_path, ["ê", "先生"], code="cmn")
+    index = FrequencyIndex(data_dir=tmp_path)
+
+    assert choose_frequency_word(index, "cmn", stopwords=set()) == FrequencyCandidate(
+        term="先生", rank=2
+    )
+
+
+def test_frequency_fallback_returns_none_without_a_list_or_unseen_words(
+    tmp_path: Path,
+) -> None:
+    index = FrequencyIndex(data_dir=tmp_path)
+    assert choose_frequency_word(index, "eng") is None
+
+    _write_list(tmp_path, ["the", "and", "house"])
+    index = FrequencyIndex(data_dir=tmp_path)
+    assert choose_frequency_word(index, "eng", exclude={"house"}) is None
+    assert choose_frequency_word(index, "swh") is None
+
+
+def test_frequency_fallback_on_the_real_list_uses_a_content_word_of_the_band() -> None:
+    candidate = choose_frequency_word(frequency_index, "eng", level="B1")
+
+    assert candidate is not None
+    assert candidate.rank >= 300
+    assert candidate.term not in load_stopwords("eng")
 
 
 def test_every_frequency_language_has_a_loadable_top_list() -> None:

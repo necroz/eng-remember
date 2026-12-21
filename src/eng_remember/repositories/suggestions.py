@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eng_remember.domain.enums import SuggestionStatus
@@ -116,6 +116,39 @@ class SuggestionRepository:
             WordSuggestion.language == resolve_target_language(language),
         )
         return {term.casefold() for term in (await self._session.scalars(stmt)).all()}
+
+    async def claim(
+        self,
+        suggestion: WordSuggestion,
+        status: SuggestionStatus,
+        *,
+        at: datetime | None = None,
+    ) -> bool:
+        """Atomically move an offered row to ``status``.
+
+        Two updates handling the same button can both read the row as
+        ``OFFERED``; only the one whose conditional UPDATE matches may act.
+        A lost race refreshes the in-memory row so the caller can report the
+        real terminal state.
+        """
+        moment = ensure_utc(at) if at is not None else utcnow()
+        stmt = (
+            update(WordSuggestion)
+            .where(
+                WordSuggestion.id == suggestion.id,
+                WordSuggestion.user_id == suggestion.user_id,
+                WordSuggestion.status == SuggestionStatus.OFFERED,
+            )
+            .values(status=status, responded_at=moment)
+            .execution_options(synchronize_session=False)
+        )
+        result = await self._session.execute(stmt)
+        if int(cast("CursorResult[Any]", result).rowcount or 0) == 0:
+            await self._session.refresh(suggestion)
+            return False
+        suggestion.status = status
+        suggestion.responded_at = moment
+        return True
 
     async def resolve(
         self,

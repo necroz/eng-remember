@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -99,6 +99,17 @@ async def resolved(
     )
     await suggestions.resolve(suggestion, status, at=at)
     return suggestion
+
+
+def test_repositories_package_exports_the_suggestion_api() -> None:
+    from eng_remember import repositories
+
+    assert "SuggestionRepository" in repositories.__all__
+    assert "draft_from_dict" in repositories.__all__
+    assert "draft_to_dict" in repositories.__all__
+    assert repositories.SuggestionRepository is SuggestionRepository
+    assert repositories.draft_from_dict is draft_from_dict
+    assert repositories.draft_to_dict is draft_to_dict
 
 
 class TestDraftSerialization:
@@ -355,6 +366,34 @@ class TestSuggestionRepository:
         assert loaded.responded_at == at
         assert loaded.card_id == card_id
 
+    async def test_claim_only_transitions_an_offered_row_once(
+        self,
+        suggestions: SuggestionRepository,
+        session: AsyncSession,
+        user: User,
+    ) -> None:
+        at = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
+        suggestion = await suggestions.add(
+            user_id=user.id,
+            draft=DRAFT,
+            topic=None,
+            frequency_rank=None,
+            now=at - timedelta(minutes=1),
+        )
+        await session.commit()
+
+        assert await suggestions.claim(suggestion, SuggestionStatus.ACCEPTED, at=at) is True
+        await session.commit()
+        assert suggestion.status is SuggestionStatus.ACCEPTED
+        assert suggestion.responded_at == at
+
+        assert await suggestions.claim(suggestion, SuggestionStatus.DISMISSED, at=at) is False
+        await session.commit()
+        loaded = await suggestions.get(suggestion.id, user_id=user.id)
+        assert loaded is not None
+        assert loaded.status is SuggestionStatus.ACCEPTED
+        assert loaded.responded_at == at
+
     async def test_resolve_defaults_responded_at_to_now(
         self,
         suggestions: SuggestionRepository,
@@ -417,6 +456,52 @@ class TestCardLanguageHelpers:
         await add_card(cards, session, user, deck, "run", language="eng")
 
         assert await cards.most_common_language(user.id) == "eng"
+
+    async def test_most_common_cefr_returns_none_without_forward_cards(
+        self,
+        cards: CardRepository,
+        user: User,
+    ) -> None:
+        assert await cards.most_common_cefr(user.id, language="eng") is None
+
+    async def test_most_common_cefr_filters_by_language_direction_and_ignores_null(
+        self,
+        cards: CardRepository,
+        session: AsyncSession,
+        user: User,
+        deck: int,
+    ) -> None:
+        async def add_level(
+            term: str,
+            *,
+            language: str,
+            cefr: str | None,
+            direction: CardDirection = CardDirection.FORWARD,
+        ) -> None:
+            card = await cards.add(
+                user_id=user.id,
+                deck_id=deck,
+                draft=CardDraft(
+                    term=term,
+                    translation="x",
+                    language=language,
+                    cefr=cefr,
+                ),
+                schedule=schedule(),
+                direction=direction,
+            )
+            assert card is not None
+
+        await add_level("one", language="eng", cefr="B1")
+        await add_level("two", language="eng", cefr="B1")
+        await add_level("three", language="eng", cefr="A2")
+        await add_level("reverse", language="eng", cefr="C2", direction=CardDirection.REVERSE)
+        await add_level("none", language="eng", cefr=None)
+        await add_level("french", language="fra", cefr="C1")
+        await session.commit()
+
+        assert await cards.most_common_cefr(user.id, language="eng") == "B1"
+        assert await cards.most_common_cefr(user.id, language="deu") is None
 
     async def test_forward_cards_for_language_filters_and_orders_newest_first(
         self,

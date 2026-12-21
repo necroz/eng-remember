@@ -212,6 +212,8 @@ __all__ = [
     "suggestion_dismissed",
     "suggestion_duplicate",
     "suggestion_offer",
+    "suggestion_translation_empty",
+    "suggestion_translation_prompt",
     "too_many_requests",
     "unknown_command",
     "unsupported_content",
@@ -1202,6 +1204,19 @@ def streak_summary(state: StreakState) -> str:
 
 def suggestion_offer(draft: CardDraft, *, topic: str | None = None) -> str:
     """Offer one new-word candidate after a review run."""
+    if not draft.translation.strip():
+        lines = [
+            "🌟 Вы делаете успехи — почти всё выучено!",
+            "",
+            "Модель недоступна — слово выбрано по частотности:",
+            "",
+            f"• {language_badge(draft.language)} <b>{escape(draft.term)}</b>",
+            "",
+            "<i>Нажмите «Добавить» и напишите перевод — сохраню карточку.</i>",
+        ]
+        if topic:
+            lines += ["", f"<i>Тема: {escape(topic)}</i>"]
+        return "\n".join(lines)
     lines = [
         "🌟 Вы делаете успехи — почти всё выучено!",
         "",
@@ -1228,6 +1243,17 @@ def suggestion_dismissed() -> str:
 
 def suggestion_another_failed() -> str:
     return "Не получилось подобрать другое слово — попробуйте позже."
+
+
+def suggestion_translation_prompt(term: str) -> str:
+    return (
+        f"✍️ Напишите перевод слова <b>{escape(term)}</b> одним сообщением.\n\n"
+        "<i>Чтобы выйти, отправьте /review или любую команду.</i>"
+    )
+
+
+def suggestion_translation_empty() -> str:
+    return "Перевод не может быть пустым — напишите перевод слова одним сообщением."
 
 
 def import_result(outcome: ImportOutcome, deck_name: str) -> str:

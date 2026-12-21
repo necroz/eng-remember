@@ -10,16 +10,22 @@ from __future__ import annotations
 import gzip
 import importlib.resources
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
-from eng_remember.domain.languages import language_for_code, resolve_target_language
+from eng_remember.domain.languages import language_for_code
 from eng_remember.repositories.cards import CardDraft
+from eng_remember.services.stopwords import load_stopwords
 
 __all__ = [
+    "FALLBACK_LEVEL_BANDS",
     "FREQUENCY_LANGUAGES",
+    "FrequencyCandidate",
     "FrequencyIndex",
     "choose_candidate",
+    "choose_frequency_word",
     "frequency_index",
     "normalize_frequency_term",
 ]
@@ -48,6 +54,30 @@ FREQUENCY_LANGUAGES: frozenset[str] = frozenset(
 _CEFR_ORDER = ("A1", "A2", "B1", "B2", "C1", "C2")
 _CEFR_INDEX = {level: position for position, level in enumerate(_CEFR_ORDER)}
 
+# Rank windows keep the fallback from offering the most basic words to an
+# advanced learner. They are estimates from the frequency ordering, not CEFR
+# data; when a window has nothing usable the whole list is scanned.
+FALLBACK_LEVEL_BANDS: Mapping[str, tuple[int, int]] = MappingProxyType(
+    {
+        "A1": (1, 1500),
+        "A2": (1, 3000),
+        "B1": (300, 6000),
+        "B2": (1000, 10000),
+        "C1": (2500, 15000),
+        "C2": (5000, 20000),
+    }
+)
+_DEFAULT_FALLBACK_BAND = (1, 8000)
+_SINGLE_CHAR_LANGUAGES = frozenset({"cmn", "jpn", "kor", "tha"})
+
+
+@dataclass(frozen=True, slots=True)
+class FrequencyCandidate:
+    """A word picked straight from the frequency list, without a model."""
+
+    term: str
+    rank: int
+
 
 def normalize_frequency_term(term: str) -> str:
     """Canonical lookup form: NFKC casefold with outer punctuation trimmed.
@@ -70,30 +100,25 @@ def _is_outer_punctuation(char: str) -> bool:
     return char.isspace() or unicodedata.category(char).startswith("P")
 
 
-def _frequency_language(language: str) -> str | None:
-    resolved = language_for_code(language)
-    if resolved is None or resolved.code not in FREQUENCY_LANGUAGES:
-        return None
-    code = resolve_target_language(resolved.code)
-    return code if code in FREQUENCY_LANGUAGES else None
-
-
 class FrequencyIndex:
-    """Lazy, per-instance cache of ranks for the packaged top lists."""
+    """Lazy, per-instance cache of read-only ranks for the packaged top lists."""
 
     def __init__(self, data_dir: Path | None = None) -> None:
         self._data_dir = data_dir
-        self._cache: dict[str, dict[str, int]] = {}
+        self._cache: dict[str, Mapping[str, int]] = {}
 
-    def load(self, language: str) -> dict[str, int]:
-        code = _frequency_language(language)
-        if code is None:
-            return {}
-        cached = self._cache.get(code)
+    def load(self, language: str) -> Mapping[str, int]:
+        resolved = language_for_code(language)
+        key = resolved.code if resolved is not None else language.strip().casefold()
+        cached = self._cache.get(key)
         if cached is not None:
             return cached
-        ranks = self._read_ranks(code)
-        self._cache[code] = ranks
+        if resolved is None or resolved.code not in FREQUENCY_LANGUAGES:
+            empty: Mapping[str, int] = MappingProxyType({})
+            self._cache[key] = empty
+            return empty
+        ranks: Mapping[str, int] = MappingProxyType(self._read_ranks(key))
+        self._cache[key] = ranks
         return ranks
 
     def rank(self, term: str, language: str) -> int | None:
@@ -172,3 +197,55 @@ def _cefr_position(level: str | None) -> int | None:
 
 def _ranking_key(rank: int | None) -> tuple[bool, int]:
     return (rank is None, rank or 0)
+
+
+def choose_frequency_word(
+    index: FrequencyIndex,
+    language: str,
+    *,
+    level: str | None = None,
+    exclude: Iterable[str] = (),
+    stopwords: Iterable[str] | None = None,
+) -> FrequencyCandidate | None:
+    """Pick the next unseen content word from the frequency list.
+
+    The level's rank window is searched first; an empty or exhausted window
+    falls back to the whole list. ``stopwords`` is injectable for tests; the
+    bundled language list is used by default.
+    """
+    ranks = index.load(language)
+    if not ranks:
+        return None
+    blocked = {normalize_frequency_term(term) for term in exclude}
+    blocked.discard("")
+    stop = (
+        {normalize_frequency_term(term) for term in stopwords}
+        if stopwords is not None
+        else load_stopwords(language)
+    )
+    resolved = language_for_code(language)
+    code = resolved.code if resolved is not None else ""
+    non_latin = resolved is not None and resolved.script != "latin"
+    band = FALLBACK_LEVEL_BANDS.get((level or "").strip().upper(), _DEFAULT_FALLBACK_BAND)
+
+    def acceptable(term: str) -> bool:
+        if not term or term in blocked or term in stop or " " in term:
+            return False
+        if len(term) < 2 and code not in _SINGLE_CHAR_LANGUAGES:
+            return False
+        if not any(char.isalpha() for char in term):
+            return False
+        if any(char.isdigit() for char in term):
+            return False
+        if non_latin and all(unicodedata.name(char, "").startswith("LATIN") for char in term):
+            return False
+        return all(
+            char.isalpha() or unicodedata.category(char).startswith("M") or char in "-'’"
+            for char in term
+        )
+
+    for low, high in (band, (1, len(ranks))):
+        for term, rank in ranks.items():
+            if low <= rank <= high and acceptable(term):
+                return FrequencyCandidate(term=term, rank=rank)
+    return None

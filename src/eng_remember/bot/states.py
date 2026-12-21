@@ -45,6 +45,7 @@ __all__ = [
     "SESSION_LIMIT_KEY",
     "SHOWN_AT_KEY",
     "SHOWN_CARD_KEY",
+    "SUGGESTION_ID_KEY",
     "TEXT_INPUT_STATES",
     "TOPIC_KEY",
     "AddWords",
@@ -53,6 +54,7 @@ __all__ = [
     "ImportFile",
     "Practice",
     "Review",
+    "Suggestion",
     "is_text_input_state",
 ]
 
@@ -141,6 +143,9 @@ EDITED_EXAMPLE_KEY = "edit_example"
 EDITED_NOTES_KEY = "edit_notes"
 EDIT_PREVIOUS_STATE_KEY = "edit_previous_state"
 
+# The fallback offer that is waiting for the learner to type its translation.
+SUGGESTION_ID_KEY = "suggestion_id"
+
 
 class AddWords(StatesGroup):
     """Waiting for the user to confirm a parsed batch of cards."""
@@ -187,6 +192,12 @@ class CardEdit(StatesGroup):
     notes = State()
 
 
+class Suggestion(StatesGroup):
+    """Waiting for the translation of a frequency-only suggested word."""
+
+    awaiting_translation = State()
+
+
 # States in which the next plain text is consumed by the flow itself: a review
 # answer, a clarification answer, a new deck name, an edited card field. Guards
 # give these a pass, because repeating an answer is legitimate. Button-only
@@ -207,6 +218,7 @@ TEXT_INPUT_STATES: frozenset[str] = frozenset(
         cast(str, CardEdit.translation.state),
         cast(str, CardEdit.example.state),
         cast(str, CardEdit.notes.state),
+        cast(str, Suggestion.awaiting_translation.state),
     }
 )
 

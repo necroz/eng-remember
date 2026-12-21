@@ -289,7 +289,8 @@ class TestReview:
     ) -> None:
         await send(dispatcher, bot, "/review")
 
-        assert "нет слов" in recording.last_text()
+        assert "нет слов" in (recording.outbound[0].text or "")
+        assert len(recording.outbound) == 2
 
     async def test_a_word_added_today_waits_for_tomorrow(
         self, dispatcher: Dispatcher, bot: Bot, recording: RecordingSession
@@ -301,9 +302,10 @@ class TestReview:
 
         await send(dispatcher, bot, "/review", update_id=52)
 
-        sent = recording.last_text()
+        sent = recording.outbound[0].text or ""
         assert "всё повторено" in sent
         assert "Следующая карточка" in sent
+        assert len(recording.outbound) == 2
 
     async def test_review_shows_the_front_with_a_single_button(
         self, dispatcher: Dispatcher, bot: Bot, recording: RecordingSession, card_id: int
@@ -403,7 +405,7 @@ class TestReview:
         assert "✅ Верно" in result_text(recording)
         assert "Ваш ответ:" in result_text(recording)
         assert "вездесущий" in result_text(recording)
-        assert "Повторение завершено" in recording.last_text()
+        assert any("Повторение завершено" in (method.text or "") for method in recording.outbound)
 
     async def test_a_slow_correct_answer_is_graded_good(
         self,
@@ -467,6 +469,8 @@ class TestReview:
         patched in globally, the capture flow would need its own scripted
         parse and the test is about the check, not about parsing."""
         llm.push_check({"verdict": "correct"})
+        # The one-card run ends below the threshold and consumes one of the two
+        # daily suggestion slots, so the scripted model needs an expansion.
         llm.push_expand(
             expansion_payload(
                 [card_payload("house", "дом", cefr="A1", frequency="common")],

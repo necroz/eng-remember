@@ -240,8 +240,9 @@ async def test_editing_does_not_break_the_review_run(
     await send(dispatcher, bot, "бета", update_id=32, date=utcnow())
 
     # The answer to the card that was waiting during the edit was still graded:
-    # two cards, two answers, and the run closes.
-    assert "Повторение завершено" in recording.last_text()
+    # two cards, two answers, and the run closes (the frequency fallback offer
+    # then follows as its own message).
+    assert any("Повторение завершено" in (method.text or "") for method in recording.outbound)
 
 
 async def test_update_content_normalises_what_it_stores(
@@ -320,7 +321,7 @@ async def test_a_second_edit_tap_keeps_the_review_run(
     )
     await send(dispatcher, bot, "бета", update_id=33, date=utcnow())
 
-    assert "Повторение завершено" in recording.last_text()
+    assert any("Повторение завершено" in (method.text or "") for method in recording.outbound)
 
 
 async def test_an_edit_is_cut_to_the_schema_limits(

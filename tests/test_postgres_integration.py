@@ -30,11 +30,12 @@ from eng_remember.bot.callbacks import DeckCB
 from eng_remember.bot.dispatcher import build_dispatcher
 from eng_remember.config import ReminderSettings, Settings
 from eng_remember.db import Base, create_engine, create_session_factory
-from eng_remember.domain.enums import CardDirection, CardState, ReviewRating
+from eng_remember.domain.enums import CardDirection, CardState, ReviewRating, SuggestionStatus
 from eng_remember.errors import ScheduleConflictError
 from eng_remember.models.card import Card
 from eng_remember.models.deck import Deck
 from eng_remember.models.review import Review
+from eng_remember.models.suggestion import WordSuggestion
 from eng_remember.models.user import User
 from eng_remember.repositories.cards import CardDraft, CardRepository
 from eng_remember.repositories.users import TelegramProfile
@@ -236,6 +237,64 @@ async def test_concurrent_answers_log_one_review(
 
     async with pg_session_factory() as check:
         assert await check.scalar(select(func.count(Review.id))) == 1
+
+
+async def test_word_suggestion_jsonb_round_trip_and_cascades(
+    pg_services: Services, pg_session: AsyncSession, pg_user: User
+) -> None:
+    card = await pg_services.card_service.add_draft(
+        pg_user, CardDraft(term="run", translation="бежать")
+    )
+    suggestion = await pg_services.suggestions.add(
+        user_id=pg_user.id,
+        draft=CardDraft(
+            term="house",
+            translation="дом",
+            examples=("A house.", "The house is big."),
+            tags=("home", "city"),
+            cefr="A1",
+            language="eng",
+        ),
+        topic="быт",
+        frequency_rank=42,
+        now=utcnow(),
+    )
+    await pg_services.suggestions.resolve(
+        suggestion,
+        SuggestionStatus.ACCEPTED,
+        card_id=card.id,
+        at=utcnow(),
+    )
+    await pg_session.commit()
+    suggestion_id = suggestion.id
+    card_id = card.id
+    user_id = pg_user.id
+    pg_session.expunge_all()
+
+    loaded = await pg_services.suggestions.get(suggestion_id, user_id=user_id)
+
+    assert loaded is not None
+    assert loaded.draft["examples"] == ["A house.", "The house is big."]
+    assert loaded.draft["tags"] == ["home", "city"]
+    assert loaded.draft["language"] == "eng"
+    assert loaded.draft["cefr"] == "A1"
+    assert loaded.created_at.tzinfo is not None
+    assert loaded.responded_at is not None and loaded.responded_at.tzinfo is not None
+    assert loaded.card_id == card_id
+
+    await pg_session.delete(card)
+    await pg_session.commit()
+    pg_session.expire_all()
+    after_card_delete = await pg_services.suggestions.get(suggestion_id, user_id=user_id)
+    assert after_card_delete is not None
+    assert after_card_delete.card_id is None
+
+    await pg_session.delete(pg_user)
+    await pg_session.commit()
+    remaining = await pg_session.scalar(
+        select(func.count(WordSuggestion.id)).where(WordSuggestion.user_id == user_id)
+    )
+    assert remaining == 0
 
 
 async def test_json_tags_round_trip(

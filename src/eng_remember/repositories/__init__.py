@@ -9,6 +9,11 @@ from eng_remember.repositories.decks import DeckRepository
 from eng_remember.repositories.llm_calls import LlmCallRecord, LlmCallRepository
 from eng_remember.repositories.reviews import ReviewRepository
 from eng_remember.repositories.streaks import StreakRepository
+from eng_remember.repositories.suggestions import (
+    SuggestionRepository,
+    draft_from_dict,
+    draft_to_dict,
+)
 from eng_remember.repositories.users import TelegramProfile, UserRepository
 
 __all__ = [
@@ -19,6 +24,9 @@ __all__ = [
     "LlmCallRepository",
     "ReviewRepository",
     "StreakRepository",
+    "SuggestionRepository",
     "TelegramProfile",
     "UserRepository",
+    "draft_from_dict",
+    "draft_to_dict",
 ]

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from eng_remember.bot import keyboards, texts
 from eng_remember.bot.callbacks import SuggestAction, SuggestCB
 from eng_remember.bot.dispatcher import build_dispatcher
-from eng_remember.config import Settings, SuggestionSettings
+from eng_remember.config import Settings
 from eng_remember.domain.enums import CardDirection, SuggestionStatus
 from eng_remember.errors import LlmResponseError
 from eng_remember.models.card import Card
@@ -32,7 +32,7 @@ from tests.factories import (
     card_payload,
     expansion_payload,
 )
-from tests.helpers import tap
+from tests.helpers import send, tap
 
 
 def last_callback_answer(recording: RecordingSession) -> AnswerCallbackQuery:
@@ -138,6 +138,17 @@ def test_suggestion_offer_omits_the_topic_line_without_a_topic() -> None:
     assert "Тема:" not in text
 
 
+def test_suggestion_offer_renders_frequency_fallback_without_translation() -> None:
+    text = texts.suggestion_offer(CardDraft(term="<b>house</b>", translation="", language="eng"))
+
+    assert "🌟 Вы делаете успехи — почти всё выучено!" in text
+    assert "Модель недоступна" in text
+    assert "частотност" in text
+    assert "&lt;b&gt;house&lt;/b&gt;" in text
+    assert "<b>house</b>" not in text
+    assert "Нажмите «Добавить» и напишите перевод" in text
+
+
 def test_suggestion_outcome_texts_are_exact_and_escape_terms() -> None:
     assert (
         texts.suggestion_accepted("<b>house</b>")
@@ -235,6 +246,129 @@ async def test_accept_of_an_existing_word_marks_duplicate_without_new_cards(
     assert not await services.suggestions.had_dismissed_since(
         user.id, since=local_day_start(user.timezone)
     )
+
+
+async def test_fallback_accept_asks_for_translation_and_saves_the_card(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    services: Services,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    record = await seed_suggestion(services, user, term="house", translation="")
+
+    await tap(
+        dispatcher,
+        bot,
+        SuggestCB(action="accept", suggestion_id=record.id).pack(),
+        update_id=300,
+    )
+
+    async with session_factory() as check:
+        stored = await check.get(WordSuggestion, record.id)
+        assert stored is not None
+        assert stored.status is SuggestionStatus.OFFERED
+        assert await check.scalar(select(func.count(Card.id))) == 0
+    assert isinstance(recording.outbound[-1], EditMessageText)
+    assert recording.last_text() == texts.suggestion_translation_prompt("house")
+    assert recording.last_button_data() == []
+    assert not last_callback_answer(recording).show_alert
+
+    await send(dispatcher, bot, "  дом  ", update_id=301)
+
+    cards = None
+    async with session_factory() as check:
+        cards = list((await check.scalars(select(Card))).all())
+        stored = await check.get(WordSuggestion, record.id)
+    assert cards is not None and len(cards) == 2
+    assert {card.term for card in cards} == {"house"}
+    assert {card.translation for card in cards} == {"дом"}
+    assert stored is not None
+    assert stored.status is SuggestionStatus.ACCEPTED
+    assert stored.draft["translation"] == "дом"
+    assert recording.last_text() == texts.suggestion_accepted("house")
+
+
+async def test_fallback_translation_rejects_blank_text_and_keeps_waiting(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    services: Services,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    record = await seed_suggestion(services, user, term="house", translation="")
+    await tap(
+        dispatcher,
+        bot,
+        SuggestCB(action="accept", suggestion_id=record.id).pack(),
+        update_id=300,
+    )
+
+    await send(dispatcher, bot, "   ", update_id=301)
+
+    assert recording.last_text() == texts.suggestion_translation_empty()
+    async with session_factory() as check:
+        stored = await check.get(WordSuggestion, record.id)
+        assert stored is not None and stored.status is SuggestionStatus.OFFERED
+
+    await send(dispatcher, bot, "дом", update_id=302)
+    async with session_factory() as check:
+        stored = await check.get(WordSuggestion, record.id)
+        assert stored is not None and stored.status is SuggestionStatus.ACCEPTED
+
+
+async def test_awaiting_translation_leaves_on_a_menu_button(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    services: Services,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    record = await seed_suggestion(services, user, term="house", translation="")
+    await tap(
+        dispatcher,
+        bot,
+        SuggestCB(action="accept", suggestion_id=record.id).pack(),
+        update_id=300,
+    )
+
+    await send(dispatcher, bot, texts.BTN_STATS, update_id=301)
+
+    async with session_factory() as check:
+        stored = await check.get(WordSuggestion, record.id)
+        assert stored is not None and stored.status is SuggestionStatus.OFFERED
+        assert await check.scalar(select(func.count(Card.id))) == 0
+    assert texts.suggestion_accepted("house") not in recording.sent_texts()
+
+
+async def test_translation_typed_after_the_offer_is_resolved_is_stale(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    recording: RecordingSession,
+    services: Services,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    record = await seed_suggestion(services, user, term="house", translation="")
+    await tap(
+        dispatcher,
+        bot,
+        SuggestCB(action="accept", suggestion_id=record.id).pack(),
+        update_id=300,
+    )
+    await services.suggestions.resolve(record, SuggestionStatus.DISMISSED)
+    await services.commit()
+
+    await send(dispatcher, bot, "дом", update_id=301)
+
+    assert recording.last_text() == texts.stale_button()
+    async with session_factory() as check:
+        stored = await check.get(WordSuggestion, record.id)
+        assert stored is not None and stored.status is SuggestionStatus.DISMISSED
+        assert await check.scalar(select(func.count(Card.id))) == 0
 
 
 async def test_a_repeated_accept_tap_is_stale_and_adds_no_second_pair(
@@ -339,7 +473,14 @@ async def test_another_replaces_the_offer_with_a_new_candidate_of_the_same_langu
         topic="приветствия",
     )
     old_id = offer.record.id
-    llm.push_expand(expansion_payload([card_payload("merci", "спасибо")], topic="приветствия"))
+    # The model repeats the rejected word; the stored exclusion must drop it at
+    # the bot layer too, not just in the service unit test.
+    llm.push_expand(
+        expansion_payload(
+            [card_payload("bonjour", "здравствуйте"), card_payload("merci", "спасибо")],
+            topic="приветствия",
+        )
+    )
 
     await tap(
         llm_dispatcher,
@@ -367,6 +508,7 @@ async def test_another_replaces_the_offer_with_a_new_candidate_of_the_same_langu
         new_topic = fresh.topic
 
     assert "Target language: French (fra)." in llm.last_prompt()
+    assert "bonjour" not in llm.last_prompt()
     assert llm.calls[-1]["purpose"] == "suggest_words"
     text = recording.last_text()
     assert isinstance(recording.outbound[-1], EditMessageText)
@@ -384,7 +526,7 @@ async def test_another_replaces_the_offer_with_a_new_candidate_of_the_same_langu
     assert not last_callback_answer(recording).show_alert
 
 
-async def test_another_keeps_the_offer_and_alerts_when_the_model_fails(
+async def test_another_falls_back_to_frequency_when_the_model_fails(
     llm_dispatcher: Dispatcher,
     llm: ScriptedClient,
     bot: Bot,
@@ -409,14 +551,33 @@ async def test_another_keeps_the_offer_and_alerts_when_the_model_fails(
     )
 
     async with session_factory() as check:
-        stored = await check.get(WordSuggestion, offer.record.id)
-        assert stored is not None
-        assert stored.status is SuggestionStatus.OFFERED
-        assert stored.responded_at is None
+        previous = await check.get(WordSuggestion, offer.record.id)
+        assert previous is not None
+        assert previous.status is SuggestionStatus.REJECTED
+        fresh = await check.scalar(
+            select(WordSuggestion).where(
+                WordSuggestion.user_id == user.id,
+                WordSuggestion.status == SuggestionStatus.OFFERED,
+            )
+        )
+        assert fresh is not None
+        assert fresh.language == "eng"
+        assert fresh.draft["translation"] == ""
+        assert fresh.frequency_rank is not None
+        fresh_id = fresh.id
+        fresh_draft = fresh.draft
     answer = last_callback_answer(recording)
-    assert answer.show_alert is True
-    assert answer.text == texts.suggestion_another_failed()
-    assert recording.outbound == []
+    assert not answer.show_alert
+    assert isinstance(recording.outbound[-1], EditMessageText)
+    assert recording.last_text() == texts.suggestion_offer(draft_from_dict(fresh_draft))
+    assert [button.text for button in recording.last_buttons()] == [
+        texts.BTN_SUGGEST_ACCEPT,
+        texts.BTN_SUGGEST_DISMISS,
+    ]
+    assert recording.last_button_data() == [
+        SuggestCB(action="accept", suggestion_id=fresh_id).pack(),
+        SuggestCB(action="dismiss", suggestion_id=fresh_id).pack(),
+    ]
 
 
 async def test_another_alerts_without_calling_the_llm_when_the_daily_limit_is_spent(
@@ -428,7 +589,9 @@ async def test_another_alerts_without_calling_the_llm_when_the_daily_limit_is_sp
     bot: Bot,
     recording: RecordingSession,
 ) -> None:
-    local_settings = settings.model_copy(update={"suggestions": SuggestionSettings(per_day=1)})
+    local_settings = settings.model_copy(
+        update={"suggestions": settings.suggestions.model_copy(update={"per_day": 1})}
+    )
     local_dispatcher = build_dispatcher(local_settings, session_factory)
     record = await seed_suggestion(llm_services, user, term="house")
     calls_before = len(llm.calls)

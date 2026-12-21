@@ -339,14 +339,51 @@ class TestOffer:
 
         assert offer is not None
         prompt = llm.last_prompt()
+        assert offer.record.topic is not None
         for expected in ("voyage", "greeting", "путешествия"):
             assert expected in prompt
-            assert offer.record.topic is not None
             assert expected in offer.record.topic
         for foreign in ("work", "business", "переговоры"):
             assert foreign not in prompt
-            assert offer.record.topic is not None
             assert foreign not in offer.record.topic
+
+    async def test_profile_level_uses_only_target_language_cards(
+        self,
+        llm_services: Services,
+        llm: ScriptedClient,
+        user: User,
+        frequency: FrequencyIndex,
+    ) -> None:
+        await add_card(llm_services, user, "house", language="eng", cefr="B2")
+        for term in ("un", "deux", "trois"):
+            await add_card(llm_services, user, term, language="fra", cefr="C1")
+        service = make_service(llm_services, frequency=frequency)
+        llm.push_expand(expansion_payload([card_payload("home", "дом")]))
+
+        offer = await service.offer(user, language="eng", now=MOMENT)
+
+        assert offer is not None
+        assert "Learner level: B2." in llm.last_prompt()
+        assert "Learner level: C1." not in llm.last_prompt()
+
+    async def test_profile_orders_tags_by_card_count(
+        self,
+        llm_services: Services,
+        llm: ScriptedClient,
+        user: User,
+        frequency: FrequencyIndex,
+    ) -> None:
+        await add_card(llm_services, user, "one", tags=("alpha",))
+        await add_card(llm_services, user, "two", tags=("beta",))
+        await add_card(llm_services, user, "three", tags=("beta",))
+        service = make_service(llm_services, frequency=frequency)
+        llm.push_expand(expansion_payload([card_payload("candidate", "кандидат")]))
+
+        offer = await service.offer(user, now=MOMENT)
+
+        assert offer is not None
+        assert offer.record.topic is not None
+        assert offer.record.topic.startswith("beta, alpha")
 
     async def test_profile_falls_back_to_the_latest_ten_terms_as_seeds(
         self,
@@ -553,6 +590,8 @@ class TestLimits:
         first = await service.offer(user, now=MOMENT)
         assert first is not None
         await service.dismiss(user, first.record, now=MOMENT)
+        assert first.record.status is SuggestionStatus.DISMISSED
+        assert first.record.responded_at == MOMENT
 
         blocked = await service.offer(user, now=MOMENT + timedelta(hours=1))
         next_day = await service.offer(user, now=MOMENT + timedelta(days=1))
@@ -738,13 +777,14 @@ class TestReplace:
         assert previous.record.status is SuggestionStatus.OFFERED
         assert previous.record.responded_at is None
 
-    async def test_replace_keeps_the_previous_offer_when_the_model_fails(
+    async def test_replace_falls_back_to_frequency_when_the_model_fails(
         self,
         llm_services: Services,
         llm: ScriptedClient,
         user: User,
-        frequency: FrequencyIndex,
+        tmp_path: Path,
     ) -> None:
+        frequency = make_frequency(tmp_path, ["the", "house", "garden", "book"])
         service = make_service(llm_services, frequency=frequency)
         llm.push_expand(expansion_payload([card_payload("house", "дом")]))
         previous = await service.offer(user, now=MOMENT)
@@ -754,14 +794,18 @@ class TestReplace:
         with capture_logs() as logs:
             offer = await service.replace(user, previous.record, now=MOMENT + timedelta(minutes=1))
 
-        assert offer is None
-        stored = await llm_services.suggestions.get(previous.record.id, user_id=user.id)
-        assert stored is not None
-        assert stored.status is SuggestionStatus.OFFERED
-        assert stored.responded_at is None
+        assert offer is not None
+        assert offer.draft.term == "garden"
+        assert offer.draft.translation == ""
+        assert offer.record.frequency_rank == 3
+        assert previous.record.status is SuggestionStatus.REJECTED
+        assert previous.record.responded_at == MOMENT + timedelta(minutes=1)
         skipped = [entry for entry in logs if entry["event"] == "suggestion_skipped"]
         assert len(skipped) == 1
         assert skipped[0]["reason"] == "llm_response_error"
+        fallback = [entry for entry in logs if entry["event"] == "suggestion_fallback"]
+        assert len(fallback) == 1
+        assert fallback[0]["term"] == "garden"
 
     async def test_offer_excludes_previously_shown_rejected_terms_from_past_days(
         self,
@@ -925,6 +969,25 @@ class TestAcceptAndDismiss:
         assert stored.responded_at == accept_at
         assert await llm_services.cards.count_for_user(user.id) == 2
 
+    async def test_dismiss_reports_whether_it_claimed_the_offer(
+        self,
+        services: Services,
+        user: User,
+        frequency: FrequencyIndex,
+    ) -> None:
+        service = make_service(services, frequency=frequency)
+        offer = await services.suggestions.add(
+            user_id=user.id,
+            draft=CardDraft(term="house", translation="дом"),
+            now=MOMENT,
+        )
+        await services.commit()
+
+        assert await service.dismiss(user, offer, now=MOMENT) is True
+        assert offer.status is SuggestionStatus.DISMISSED
+        assert offer.responded_at == MOMENT
+        assert await service.dismiss(user, offer, now=MOMENT + timedelta(minutes=1)) is False
+
     async def test_accept_and_dismiss_leave_non_offered_records_unchanged(
         self,
         services: Services,
@@ -960,26 +1023,187 @@ class TestAcceptAndDismiss:
         assert await services.cards.count_for_user(user.id) == 0
 
 
-class TestErrorsAndLogs:
-    async def test_unavailable_llm_skips_with_a_log_and_no_row(
+def _alpha_words(count: int) -> list[str]:
+    words: list[str] = []
+    for number in range(count):
+        tail = ""
+        value = number
+        while True:
+            tail = chr(ord("a") + value % 26) + tail
+            value //= 26
+            if value == 0:
+                break
+        words.append(f"w{tail}")
+    return words
+
+
+class TestFallback:
+    async def test_fallback_offer_uses_frequency_and_leaves_translation_open(
         self,
         services: Services,
         user: User,
-        frequency: FrequencyIndex,
+        tmp_path: Path,
     ) -> None:
+        frequency = make_frequency(tmp_path, ["the", "house", "run"])
         service = make_service(services, frequency=frequency)
 
-        assert not service.available
         with capture_logs() as logs:
             offer = await service.offer(user, now=MOMENT)
 
+        assert service.available
+        assert offer is not None
+        assert offer.draft.term == "house"
+        assert offer.draft.translation == ""
+        assert offer.draft.language == "eng"
+        assert offer.record.frequency_rank == 2
+        assert offer.record.topic is None
+        assert service.needs_translation(offer.record) is True
+        skipped = [entry for entry in logs if entry["event"] == "suggestion_skipped"]
+        assert skipped and skipped[0]["reason"] == "llm_not_configured"
+        fallback = [entry for entry in logs if entry["event"] == "suggestion_fallback"]
+        assert len(fallback) == 1
+        assert fallback[0]["term"] == "house"
+        assert fallback[0]["reason"] == "llm_not_configured"
+
+    async def test_fallback_excludes_existing_cards_and_previous_offers(
+        self,
+        services: Services,
+        user: User,
+        tmp_path: Path,
+    ) -> None:
+        frequency = make_frequency(tmp_path, ["the", "house", "garden", "book", "water"])
+        service = make_service(
+            services,
+            frequency=frequency,
+            settings=SuggestionSettings(per_day=2),
+        )
+        await add_card(services, user, "house")
+
+        first = await service.offer(user, now=MOMENT)
+        second = await service.offer(user, now=MOMENT + timedelta(minutes=1))
+
+        assert first is not None and first.draft.term == "garden"
+        assert second is not None and second.draft.term == "book"
+        assert second.record.frequency_rank == 4
+
+    async def test_fallback_uses_the_profile_level_band(
+        self,
+        services: Services,
+        user: User,
+        tmp_path: Path,
+    ) -> None:
+        words = _alpha_words(500)
+        frequency = make_frequency(tmp_path, words)
+        service = make_service(services, frequency=frequency)
+        await add_card(services, user, "known", cefr="B1")
+
+        offer = await service.offer(user, now=MOMENT)
+
+        assert offer is not None
+        assert offer.record.frequency_rank == 300
+        assert offer.draft.term == words[299]
+
+    async def test_fallback_without_a_list_is_skipped_and_logged(
+        self,
+        services: Services,
+        user: User,
+        tmp_path: Path,
+    ) -> None:
+        service = make_service(services, frequency=FrequencyIndex(data_dir=tmp_path))
+
+        with capture_logs() as logs:
+            offer = await service.offer(user, language="swh", now=MOMENT)
+
         assert offer is None
+        skipped = [entry for entry in logs if entry["event"] == "suggestion_skipped"]
+        assert skipped and skipped[-1]["reason"] == "no_candidate"
+        assert not any(entry["event"] == "suggestion_fallback" for entry in logs)
+        assert await services.suggestions.count_since(user.id, since=MOMENT) == 0
+
+    async def test_fallback_accept_requires_translation_then_saves_a_pair(
+        self,
+        services: Services,
+        user: User,
+        tmp_path: Path,
+    ) -> None:
+        frequency = make_frequency(tmp_path, ["the", "house", "run"])
+        service = make_service(services, frequency=frequency)
+        offer = await service.offer(user, now=MOMENT)
+        assert offer is not None
+        accept_at = MOMENT + timedelta(minutes=5)
+
+        assert await service.accept(user, offer.record, now=accept_at) is None
+        assert await service.accept(user, offer.record, translation="   ", now=accept_at) is None
+        stored = await services.suggestions.get(offer.record.id, user_id=user.id)
+        assert stored is not None
+        assert stored.status is SuggestionStatus.OFFERED
+        assert await services.cards.count_for_user(user.id) == 0
+
+        card = await service.accept(
+            user,
+            offer.record,
+            translation="  дом  ",
+            now=accept_at,
+        )
+
+        assert card is not None
+        assert card.term == "house"
+        assert card.translation == "дом"
+        assert card.source == "suggested"
+        cards = await services.cards.list_for_user(user.id)
+        assert len(cards) == 2
+        assert {item.translation for item in cards} == {"дом"}
+        stored = await services.suggestions.get(offer.record.id, user_id=user.id)
+        assert stored is not None
+        assert stored.status is SuggestionStatus.ACCEPTED
+        assert stored.card_id == card.id
+        assert stored.draft["translation"] == "дом"
+        assert service.needs_translation(stored) is False
+
+    async def test_fallback_accept_after_manual_add_marks_duplicate(
+        self,
+        services: Services,
+        user: User,
+        tmp_path: Path,
+    ) -> None:
+        frequency = make_frequency(tmp_path, ["the", "house", "run"])
+        service = make_service(services, frequency=frequency)
+        offer = await service.offer(user, now=MOMENT)
+        assert offer is not None
+        await add_card(services, user, "house")
+
+        result = await service.accept(user, offer.record, translation="дом", now=MOMENT)
+
+        assert result is None
+        stored = await services.suggestions.get(offer.record.id, user_id=user.id)
+        assert stored is not None
+        assert stored.status is SuggestionStatus.DUPLICATE
+        assert await services.cards.count_for_user(user.id) == 2
+
+
+class TestErrorsAndLogs:
+    async def test_unavailable_llm_falls_back_to_a_frequency_candidate(
+        self,
+        services: Services,
+        user: User,
+        tmp_path: Path,
+    ) -> None:
+        frequency = make_frequency(tmp_path, ["the", "house", "run"])
+        service = make_service(services, frequency=frequency)
+
+        assert service.available
+        with capture_logs() as logs:
+            offer = await service.offer(user, now=MOMENT)
+
+        assert offer is not None
+        assert offer.draft.term == "house"
+        assert offer.record.frequency_rank == 2
         skipped = [entry for entry in logs if entry["event"] == "suggestion_skipped"]
         assert len(skipped) == 1
         assert skipped[0]["reason"] == "llm_not_configured"
         for field in ("term", "language", "topic", "frequency_rank", "cefr", "reason"):
             assert field in skipped[0]
-        assert await services.suggestions.count_since(user.id, since=MOMENT) == 0
+        assert await services.suggestions.count_since(user.id, since=MOMENT) == 1
 
     async def test_disabled_suggestions_are_unavailable_and_never_call_the_model(
         self,
@@ -998,14 +1222,19 @@ class TestErrorsAndLogs:
         assert await service.offer(user, now=MOMENT) is None
         assert llm.calls == []
 
-    async def test_offer_skips_llm_errors_without_raising(
+    async def test_offer_falls_back_to_frequency_when_the_model_errors(
         self,
         llm_services: Services,
         llm: ScriptedClient,
         user: User,
-        frequency: FrequencyIndex,
+        tmp_path: Path,
     ) -> None:
-        service = make_service(llm_services, frequency=frequency)
+        frequency = make_frequency(tmp_path, ["the", "house", "garden", "book"])
+        service = make_service(
+            llm_services,
+            frequency=frequency,
+            settings=SuggestionSettings(per_day=3),
+        )
         errors = (
             LlmResponseError("bad answer"),
             LlmQuotaExceededError("quota"),
@@ -1013,15 +1242,27 @@ class TestErrorsAndLogs:
         )
 
         with capture_logs() as logs:
+            offers = []
             for error in errors:
                 llm.push_expand(error)
-                assert await service.offer(user, now=MOMENT) is None
+                offers.append(await service.offer(user, now=MOMENT))
 
+        assert [offer.draft.term for offer in offers if offer is not None] == [
+            "house",
+            "garden",
+            "book",
+        ]
+        assert all(offer is not None and offer.draft.translation == "" for offer in offers)
         assert len(llm.calls) == 3
-        assert await llm_services.suggestions.count_since(user.id, since=MOMENT) == 0
+        assert await llm_services.suggestions.count_since(user.id, since=MOMENT) == 3
         skipped = [entry for entry in logs if entry["event"] == "suggestion_skipped"]
-        assert len(skipped) == 3
-        assert all(entry["reason"] for entry in skipped)
+        assert [entry["reason"] for entry in skipped] == [
+            "llm_response_error",
+            "llm_quota_exceeded",
+            "llm_global_budget_exceeded",
+        ]
+        fallback = [entry for entry in logs if entry["event"] == "suggestion_fallback"]
+        assert [entry["term"] for entry in fallback] == ["house", "garden", "book"]
 
     async def test_lifecycle_events_are_logged_with_their_fields(
         self,

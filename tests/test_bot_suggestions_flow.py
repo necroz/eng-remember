@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from eng_remember.bot import texts
 from eng_remember.bot.callbacks import ReviewCB, SuggestCB
 from eng_remember.bot.dispatcher import build_dispatcher
-from eng_remember.config import Settings, SuggestionSettings
+from eng_remember.config import Settings
 from eng_remember.domain.enums import CardDirection, SuggestionStatus
 from eng_remember.errors import LlmResponseError
 from eng_remember.models.card import Card
@@ -172,7 +172,7 @@ async def test_empty_queue_with_no_cards_offers_a_word_in_default_english(
     assert "Target language: English (eng)." in llm.last_prompt()
 
 
-async def test_empty_queue_without_llm_only_says_no_cards_yet(
+async def test_empty_queue_without_llm_offers_a_frequency_fallback(
     dispatcher: Dispatcher,
     bot: Bot,
     recording: RecordingSession,
@@ -180,12 +180,24 @@ async def test_empty_queue_without_llm_only_says_no_cards_yet(
 ) -> None:
     await send(dispatcher, bot, "/review", update_id=20)
 
-    assert len(recording.outbound) == 1
-    assert recording.last_text() == texts.no_cards_yet()
-    assert await stored_suggestions(session_factory) == []
+    outbound = recording.outbound
+    assert len(outbound) == 2
+    assert isinstance(outbound[0], SendMessage)
+    assert outbound[0].text == texts.no_cards_yet()
+    stored = await stored_suggestions(session_factory)
+    assert len(stored) == 1
+    record = stored[0]
+    assert record.status is SuggestionStatus.OFFERED
+    assert record.language == "eng"
+    assert record.draft["translation"] == ""
+    assert record.frequency_rank is not None
+    assert isinstance(outbound[1], SendMessage)
+    assert outbound[1].text == texts.suggestion_offer(draft_from_dict(record.draft))
+    assert "Модель недоступна" in (outbound[1].text or "")
+    assert recording.last_button_data() == suggestion_buttons(record.id)
 
 
-async def test_empty_queue_without_llm_says_nothing_due_for_a_waiting_word(
+async def test_empty_queue_without_llm_says_nothing_due_then_offers_fallback(
     dispatcher: Dispatcher,
     bot: Bot,
     recording: RecordingSession,
@@ -194,11 +206,15 @@ async def test_empty_queue_without_llm_says_nothing_due_for_a_waiting_word(
 ) -> None:
     await send(dispatcher, bot, "/review", update_id=20)
 
-    assert len(recording.outbound) == 1
-    sent = recording.last_text()
-    assert "всё повторено" in sent
-    assert "Следующая карточка" in sent
-    assert await stored_suggestions(session_factory) == []
+    outbound = recording.outbound
+    assert len(outbound) == 2
+    first = outbound[0].text or ""
+    assert "всё повторено" in first
+    assert "Следующая карточка" in first
+    stored = await stored_suggestions(session_factory)
+    assert len(stored) == 1
+    assert stored[0].draft["translation"] == ""
+    assert "Модель недоступна" in (outbound[1].text or "")
 
 
 async def test_short_session_offers_a_word_after_review_finished(
@@ -258,7 +274,7 @@ async def test_two_card_session_at_the_threshold_gets_no_suggestion(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     local_settings = settings.model_copy(
-        update={"suggestions": SuggestionSettings(threshold_cards=2)}
+        update={"suggestions": settings.suggestions.model_copy(update={"threshold_cards": 2})}
     )
     local_dispatcher = build_dispatcher(local_settings, session_factory)
     ids = await seed_due_words(
@@ -357,7 +373,7 @@ async def test_mixed_language_session_uses_the_last_answered_cards_language(
     assert "Target language: English (eng)." not in llm.last_prompt()
 
 
-async def test_a_model_failure_after_review_end_is_silent(
+async def test_a_model_failure_after_review_end_falls_back_to_frequency(
     llm_dispatcher: Dispatcher,
     llm: ScriptedClient,
     bot: Bot,
@@ -378,19 +394,23 @@ async def test_a_model_failure_after_review_end_is_silent(
     await answer_dont_know(llm_dispatcher, bot, ids["house"], update_id=21)
 
     outbound = recording.outbound
-    assert len(outbound) == 3
+    assert len(outbound) == 4
+    assert isinstance(outbound[-2], SendMessage)
+    assert outbound[-2].text == texts.review_finished(1)
     assert isinstance(outbound[-1], SendMessage)
-    assert outbound[-1].text == texts.review_finished(1)
-    assert not any("Вы делаете успехи" in text for text in recording.sent_texts())
-    assert not any("Не получилось" in text for text in recording.sent_texts())
-    assert await stored_suggestions(session_factory) == []
+    stored = await stored_suggestions(session_factory)
+    assert len(stored) == 1
+    assert stored[0].draft["translation"] == ""
+    assert stored[0].frequency_rank is not None
+    assert outbound[-1].text == texts.suggestion_offer(draft_from_dict(stored[0].draft))
+    assert "Модель недоступна" in (outbound[-1].text or "")
     assert [call["purpose"] for call in llm.calls] == ["suggest_words"]
     answers = [m for m in recording.requests if isinstance(m, AnswerCallbackQuery)]
     assert answers
     assert not any(answer.show_alert for answer in answers)
 
 
-async def test_a_model_failure_on_an_empty_queue_is_silent(
+async def test_a_model_failure_on_an_empty_queue_falls_back_to_frequency(
     llm_dispatcher: Dispatcher,
     llm: ScriptedClient,
     bot: Bot,
@@ -402,9 +422,13 @@ async def test_a_model_failure_on_an_empty_queue_is_silent(
     await send(llm_dispatcher, bot, "/review", update_id=20)
 
     outbound = recording.outbound
-    assert len(outbound) == 1
+    assert len(outbound) == 2
     assert isinstance(outbound[0], SendMessage)
     assert outbound[0].text == texts.no_cards_yet()
-    assert await stored_suggestions(session_factory) == []
+    stored = await stored_suggestions(session_factory)
+    assert len(stored) == 1
+    assert stored[0].draft["translation"] == ""
+    assert isinstance(outbound[1], SendMessage)
+    assert outbound[1].text == texts.suggestion_offer(draft_from_dict(stored[0].draft))
     assert [call["purpose"] for call in llm.calls] == ["suggest_words"]
     assert "Target language: English (eng)." in llm.last_prompt()

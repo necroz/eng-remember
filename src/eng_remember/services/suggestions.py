@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from dataclasses import replace as dataclass_replace
 from datetime import datetime
 
 import structlog
 
 from eng_remember.config import SuggestionSettings
-from eng_remember.domain.enums import CardDirection, SuggestionStatus
+from eng_remember.domain.enums import SuggestionStatus
 from eng_remember.domain.languages import DEFAULT_LANGUAGE, resolve_target_language
 from eng_remember.errors import (
     DuplicateCardError,
@@ -30,11 +31,24 @@ from eng_remember.models.suggestion import WordSuggestion
 from eng_remember.models.user import User
 from eng_remember.repositories.cards import CardDraft, CardRepository
 from eng_remember.repositories.decks import DeckRepository
-from eng_remember.repositories.suggestions import SuggestionRepository, draft_from_dict
+from eng_remember.repositories.suggestions import (
+    SuggestionRepository,
+    draft_from_dict,
+    draft_to_dict,
+)
 from eng_remember.services.cards import CardService
 from eng_remember.services.discovery import DiscoveryService
-from eng_remember.services.frequency import FrequencyIndex, choose_candidate
-from eng_remember.services.llm.schema import TAG_LIMIT, TERM_LIMIT, flatten_line
+from eng_remember.services.frequency import (
+    FrequencyIndex,
+    choose_candidate,
+    choose_frequency_word,
+)
+from eng_remember.services.llm.schema import (
+    TAG_LIMIT,
+    TERM_LIMIT,
+    TRANSLATION_LIMIT,
+    flatten_line,
+)
 from eng_remember.utils.time import ensure_utc, local_day_start, utcnow
 
 __all__ = ["SUGGESTION_PURPOSE", "SuggestionOffer", "SuggestionService"]
@@ -80,17 +94,6 @@ def _clean_level(value: str | None) -> str | None:
         return None
     code = flatten_line(value, limit=8, strip_brackets=True).upper()
     return code if code in _CEFR_LEVELS else None
-
-
-def _most_common_cefr(cards: list[Card]) -> str | None:
-    counts: Counter[str] = Counter()
-    for card in cards:
-        code = _clean_level(card.cefr)
-        if code is not None:
-            counts[code] += 1
-    if not counts:
-        return None
-    return min(counts, key=lambda code: (-counts[code], code))
 
 
 def _top_tags(cards: list[Card]) -> list[str]:
@@ -188,7 +191,12 @@ class SuggestionService:
 
     @property
     def available(self) -> bool:
-        return self._settings.enabled and self._discovery.available
+        return self._settings.enabled
+
+    @staticmethod
+    def needs_translation(suggestion: WordSuggestion) -> bool:
+        """Whether the stored draft still waits for a learner-supplied translation."""
+        return not str(suggestion.draft.get("translation") or "").strip()
 
     async def offer(
         self,
@@ -204,9 +212,6 @@ class SuggestionService:
             target = await self._cards.most_common_language(user.id) or DEFAULT_LANGUAGE
         if not self._settings.enabled:
             self._log_skipped(user.id, reason="disabled", language=target)
-            return None
-        if not self._discovery.available:
-            self._log_skipped(user.id, reason="llm_not_configured", language=target)
             return None
         generated = await self._generate(user, language=target, moment=moment)
         if generated is None:
@@ -227,13 +232,11 @@ class SuggestionService:
         if not self._settings.enabled:
             self._log_skipped(user.id, reason="disabled", language=language)
             return None
-        if not self._discovery.available:
-            self._log_skipped(user.id, reason="llm_not_configured", language=language)
-            return None
         generated = await self._generate(user, language=language, moment=moment)
         if generated is None:
             return None
-        await self._suggestions.resolve(previous, SuggestionStatus.REJECTED, at=moment)
+        if not await self._suggestions.claim(previous, SuggestionStatus.REJECTED, at=moment):
+            return None
         log.info(
             "suggestion_rejected",
             user_id=user.id,
@@ -246,12 +249,21 @@ class SuggestionService:
         user: User,
         suggestion: WordSuggestion,
         *,
+        translation: str | None = None,
         now: datetime | None = None,
     ) -> Card | None:
         moment = ensure_utc(now) or utcnow()
         if suggestion.user_id != user.id or suggestion.status is not SuggestionStatus.OFFERED:
             return None
         draft = draft_from_dict(suggestion.draft)
+        if not draft.translation:
+            cleaned = flatten_line(translation or "", limit=TRANSLATION_LIMIT)
+            if not cleaned:
+                return None
+            draft = dataclass_replace(draft, translation=cleaned).normalized()
+        if not await self._suggestions.claim(suggestion, SuggestionStatus.ACCEPTED, at=moment):
+            return None
+        suggestion.draft = draft_to_dict(draft)
         try:
             deck = await self._card_service.default_deck(user)
             card = await self._card_service.add_draft(
@@ -293,20 +305,18 @@ class SuggestionService:
         suggestion: WordSuggestion,
         *,
         now: datetime | None = None,
-    ) -> None:
+    ) -> bool:
         moment = ensure_utc(now) or utcnow()
         if suggestion.user_id != user.id or suggestion.status is not SuggestionStatus.OFFERED:
-            return
-        await self._suggestions.resolve(
-            suggestion,
-            SuggestionStatus.DISMISSED,
-            at=moment,
-        )
+            return False
+        if not await self._suggestions.claim(suggestion, SuggestionStatus.DISMISSED, at=moment):
+            return False
         log.info(
             "suggestion_dismissed",
             user_id=user.id,
             **_record_log_fields(suggestion),
         )
+        return True
 
     async def _generate(
         self,
@@ -322,41 +332,94 @@ class SuggestionService:
             return None
         profile = await self._build_profile(user, language=language)
         shown = await self._suggestions.terms_for_language(user.id, language=language)
-        try:
-            result = await self._discovery.expand(
-                user,
-                topic=profile.topic,
-                seeds=profile.seeds,
-                count=self._settings.candidates,
-                exclude=sorted(shown),
-                language=language,
-                level=profile.level,
-                prefer_frequent=True,
-                purpose=SUGGESTION_PURPOSE,
-                user_id=user.id,
-            )
-        except LlmError as exc:
+        llm_reason: str | None = None
+        if not self._discovery.available:
+            llm_reason = "llm_not_configured"
             self._log_skipped(
                 user.id,
-                reason=_llm_error_reason(exc),
+                reason=llm_reason,
                 language=language,
                 topic=profile.topic,
                 cefr=profile.level,
             )
-            return None
-        candidate = choose_candidate(result.drafts, level=profile.level, index=self._frequency)
-        if candidate is None:
+        else:
+            try:
+                result = await self._discovery.expand(
+                    user,
+                    topic=profile.topic,
+                    seeds=profile.seeds,
+                    count=self._settings.candidates,
+                    exclude=sorted(shown),
+                    language=language,
+                    level=profile.level,
+                    prefer_frequent=True,
+                    purpose=SUGGESTION_PURPOSE,
+                    user_id=user.id,
+                )
+            except LlmError as exc:
+                llm_reason = _llm_error_reason(exc)
+                self._log_skipped(
+                    user.id,
+                    reason=llm_reason,
+                    language=language,
+                    topic=profile.topic,
+                    cefr=profile.level,
+                )
+            else:
+                candidate = choose_candidate(
+                    result.drafts, level=profile.level, index=self._frequency
+                )
+                if candidate is not None:
+                    rank = self._frequency.rank(candidate.term, language)
+                    topic = profile.topic or result.topic or None
+                    return _Generated(
+                        draft=candidate, frequency_rank=rank, topic=topic, since=since
+                    )
+                self._log_skipped(
+                    user.id,
+                    reason="no_candidate",
+                    language=language,
+                    topic=profile.topic,
+                    cefr=profile.level,
+                )
+                return None
+
+        existing = await self._cards.all_terms(user.id, language=language)
+        fallback = choose_frequency_word(
+            self._frequency,
+            language,
+            level=profile.level,
+            exclude=shown | existing,
+        )
+        if fallback is None:
             self._log_skipped(
                 user.id,
                 reason="no_candidate",
                 language=language,
-                topic=profile.topic,
+                topic=None,
                 cefr=profile.level,
             )
             return None
-        rank = self._frequency.rank(candidate.term, language)
-        topic = profile.topic or result.topic or None
-        return _Generated(draft=candidate, frequency_rank=rank, topic=topic, since=since)
+        draft = CardDraft(
+            term=fallback.term,
+            translation="",
+            language=resolve_target_language(language),
+        )
+        log.info(
+            "suggestion_fallback",
+            user_id=user.id,
+            reason=llm_reason,
+            term=fallback.term,
+            language=draft.language,
+            frequency_rank=fallback.rank,
+            cefr=profile.level,
+        )
+        return _Generated(
+            draft=draft,
+            frequency_rank=fallback.rank,
+            topic=None,
+            since=since,
+        )
 
     async def _blocked_reason(self, user: User, *, since: datetime) -> str | None:
         shown_today = await self._suggestions.count_since(user.id, since=since)
@@ -370,12 +433,7 @@ class SuggestionService:
         cards = await self._cards.forward_cards_for_language(user.id, language=language)
         level = _clean_level(user.level)
         if level is None:
-            all_forward = await self._cards.list_for_user(
-                user.id,
-                direction=CardDirection.FORWARD,
-                limit=500,
-            )
-            level = _most_common_cefr(all_forward)
+            level = await self._cards.most_common_cefr(user.id, language=language)
         tags = _top_tags(cards)
         deck_topics = await self._deck_topics(user, cards)
         topic = _combine_themes(tags, deck_topics)
@@ -445,16 +503,14 @@ class SuggestionService:
         language: str | None = None,
         topic: str | None = None,
         cefr: str | None = None,
-        term: str | None = None,
-        frequency_rank: int | None = None,
     ) -> None:
         log.info(
             "suggestion_skipped",
             user_id=user_id,
-            term=term,
+            term=None,
             language=language,
             topic=topic,
-            frequency_rank=frequency_rank,
+            frequency_rank=None,
             cefr=cefr,
             reason=reason,
         )

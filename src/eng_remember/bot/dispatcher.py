@@ -93,13 +93,13 @@ def build_dispatcher(
     dispatcher.callback_query.filter(F.message.chat.type == "private")
 
     dispatcher.include_router(errors.build_router())
+    dispatcher.include_router(suggestions.build_router())
     dispatcher.include_router(start.build_router())
     dispatcher.include_router(review.build_router())
     dispatcher.include_router(practice.build_router())
     dispatcher.include_router(library.build_router())
     dispatcher.include_router(files.build_router())
     dispatcher.include_router(preferences.build_router())
-    dispatcher.include_router(suggestions.build_router())
     # Last: claims any plain text no other router wanted.
     dispatcher.include_router(capture.build_router())
     dispatcher.include_router(_fallback_router())
