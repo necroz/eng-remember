@@ -42,6 +42,9 @@ __all__ = [
     "BTN_HELP",
     "BTN_REVIEW",
     "BTN_STATS",
+    "BTN_SUGGEST_ACCEPT",
+    "BTN_SUGGEST_ANOTHER",
+    "BTN_SUGGEST_DISMISS",
     "MAIN_MENU_BUTTONS",
     "already_checking",
     "answer_accepted",
@@ -112,6 +115,11 @@ __all__ = [
     "stats",
     "streak_notes",
     "streak_summary",
+    "suggestion_accepted",
+    "suggestion_another_failed",
+    "suggestion_dismissed",
+    "suggestion_duplicate",
+    "suggestion_offer",
     "too_many_requests",
     "unknown_command",
     "weekly_digest",
@@ -125,6 +133,9 @@ BTN_PRACTICE = "🏋️ Тренировка"
 BTN_DECKS = "📚 Колоды"
 BTN_STATS = "📊 Статистика"
 BTN_HELP = "❓ Помощь"
+BTN_SUGGEST_ACCEPT = "✅ Добавить"
+BTN_SUGGEST_ANOTHER = "🔄 Другое слово"
+BTN_SUGGEST_DISMISS = "❌ Не сейчас"
 
 MAIN_MENU_BUTTONS = (BTN_ADD, BTN_REVIEW, BTN_PRACTICE, BTN_DECKS, BTN_STATS, BTN_HELP)
 
@@ -929,6 +940,36 @@ def streak_summary(state: StreakState) -> str:
     if state.missed_days:
         parts.append(f"Пропущено дней: <b>{state.missed_days}</b>")
     return "\n".join(parts)
+
+
+def suggestion_offer(draft: CardDraft, *, topic: str | None = None) -> str:
+    """Offer one new-word candidate after a review run."""
+    lines = [
+        "🌟 Вы делаете успехи — почти всё выучено!",
+        "",
+        "Добавить новое слово?",
+        "",
+        *cards_listing([draft]),
+    ]
+    if topic:
+        lines += ["", f"<i>Тема: {escape(topic)}</i>"]
+    return "\n".join(lines)
+
+
+def suggestion_accepted(term: str) -> str:
+    return f"✅ Добавил «{escape(term)}» в колоду. Первое повторение — завтра."
+
+
+def suggestion_duplicate(term: str) -> str:
+    return f"«{escape(term)}» уже есть в колоде."
+
+
+def suggestion_dismissed() -> str:
+    return "Хорошо, в другой раз."
+
+
+def suggestion_another_failed() -> str:
+    return "Не получилось подобрать другое слово — попробуйте позже."
 
 
 def import_result(outcome: ImportOutcome, deck_name: str) -> str:

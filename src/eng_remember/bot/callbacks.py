@@ -28,6 +28,8 @@ __all__ = [
     "PracticeCB",
     "ReviewAction",
     "ReviewCB",
+    "SuggestAction",
+    "SuggestCB",
 ]
 
 ReviewAction = Literal["dont_know", "hint"]
@@ -38,6 +40,7 @@ PauseAction = Literal["resume"]
 PracticeAction = Literal["start", "answer"]
 FileImportAction = Literal["confirm", "cancel"]
 LevelAction = Literal["set", "reset"]
+SuggestAction = Literal["accept", "another", "dismiss"]
 
 
 class ReviewCB(CallbackData, prefix="rv"):
@@ -118,3 +121,15 @@ class LevelCB(CallbackData, prefix="lv"):
 
     action: LevelAction
     level: str = ""
+
+
+class SuggestCB(CallbackData, prefix="sg"):
+    """The buttons on an offered new word.
+
+    The suggestion id travels in the payload: the offer message outlives the
+    review session that produced it, so a stale or foreign tap is detected by
+    looking the row up rather than by FSM state.
+    """
+
+    action: SuggestAction
+    suggestion_id: int = 0

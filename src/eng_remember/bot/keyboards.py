@@ -26,6 +26,7 @@ from eng_remember.bot.callbacks import (
     PauseCB,
     PracticeCB,
     ReviewCB,
+    SuggestCB,
 )
 from eng_remember.models.card import Card
 
@@ -41,6 +42,7 @@ __all__ = [
     "practice_offer",
     "practice_options",
     "review_prompt",
+    "suggestion_actions",
 ]
 
 
@@ -182,5 +184,29 @@ def practice_options(options: Sequence[str], *, token: int, question: int) -> In
             text=option[:40],
             callback_data=PracticeCB(action="answer", token=token, question=question, option=index),
         )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def suggestion_actions(suggestion_id: int, *, allow_another: bool) -> InlineKeyboardMarkup:
+    """What to do with a new-word candidate offered after review.
+
+    «Другое слово» is shown only while the daily cap still has room; accepting
+    and dismissing stay available on every offer.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=texts.BTN_SUGGEST_ACCEPT,
+        callback_data=SuggestCB(action="accept", suggestion_id=suggestion_id),
+    )
+    if allow_another:
+        builder.button(
+            text=texts.BTN_SUGGEST_ANOTHER,
+            callback_data=SuggestCB(action="another", suggestion_id=suggestion_id),
+        )
+    builder.button(
+        text=texts.BTN_SUGGEST_DISMISS,
+        callback_data=SuggestCB(action="dismiss", suggestion_id=suggestion_id),
+    )
     builder.adjust(1)
     return builder.as_markup()

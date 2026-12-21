@@ -18,6 +18,7 @@ from eng_remember.bot.routers import (
     preferences,
     review,
     start,
+    suggestions,
 )
 from eng_remember.config import Settings
 from eng_remember.db.engine import SessionFactory
@@ -61,6 +62,7 @@ def build_dispatcher(settings: Settings, session_factory: SessionFactory) -> Dis
     dispatcher.include_router(library.build_router())
     dispatcher.include_router(files.build_router())
     dispatcher.include_router(preferences.build_router())
+    dispatcher.include_router(suggestions.build_router())
     # Last: claims any plain text no other router wanted.
     dispatcher.include_router(capture.build_router())
 
