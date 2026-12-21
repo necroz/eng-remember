@@ -114,8 +114,8 @@ class DiscoveryService:
         seed_terms = [seed.strip() for seed in seeds if seed.strip()]
         excluded = (
             existing
-            | {seed.lower() for seed in seed_terms}
-            | {term.strip().lower() for term in exclude if term.strip()}
+            | {seed.casefold() for seed in seed_terms}
+            | {term.strip().casefold() for term in exclude if term.strip()}
         )
 
         ask_for = min(
@@ -145,7 +145,7 @@ class DiscoveryService:
         seen: set[str] = set()
 
         for draft in response.to_drafts():
-            key = draft.term.lower()
+            key = draft.term.casefold()
             if key in excluded:
                 result.dropped_known += 1
                 continue

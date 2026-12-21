@@ -138,6 +138,31 @@ class TestDiscovery:
         assert [draft.term for draft in result.drafts] == ["cough"]
         assert result.dropped_known == 1
 
+    async def test_a_known_word_with_sharp_s_is_dropped(
+        self,
+        discovery: DiscoveryService,
+        llm_services: Services,
+        user: User,
+        llm: ScriptedClient,
+    ) -> None:
+        await llm_services.card_service.add_draft(
+            user, CardDraft(term="Straße", translation="улица", language="deu")
+        )
+        await llm_services.commit()
+        llm.push_expand(
+            expansion_payload(
+                [
+                    card_payload("Straße", "улица"),
+                    card_payload("Haus", "дом"),
+                ]
+            )
+        )
+
+        result = await discovery.expand(user, topic="город", count=2, language="deu")
+
+        assert [draft.term for draft in result.drafts] == ["Haus"]
+        assert result.dropped_known == 1
+
     async def test_seed_words_are_dropped(
         self, discovery: DiscoveryService, user: User, llm: ScriptedClient
     ) -> None:
@@ -148,6 +173,20 @@ class TestDiscovery:
         result = await discovery.expand(user, topic="медицина", seeds=["fever"], count=2)
 
         assert [draft.term for draft in result.drafts] == ["cough"]
+
+    async def test_seed_words_with_sharp_s_are_dropped_by_casefold(
+        self, discovery: DiscoveryService, user: User, llm: ScriptedClient
+    ) -> None:
+        llm.push_expand(
+            expansion_payload([card_payload("strasse", "улица"), card_payload("Haus", "дом")])
+        )
+
+        result = await discovery.expand(
+            user, topic="город", count=2, seeds=["Straße"], language="deu"
+        )
+
+        assert [draft.term for draft in result.drafts] == ["Haus"]
+        assert result.dropped_known == 1
 
     async def test_explicit_exclusions_are_dropped_without_being_mentioned(
         self, discovery: DiscoveryService, user: User, llm: ScriptedClient
@@ -161,6 +200,20 @@ class TestDiscovery:
 
         assert [draft.term for draft in result.drafts] == ["cough"]
         assert "fever" not in llm.last_prompt()
+
+    async def test_explicit_exclusions_with_sharp_s_are_dropped_by_casefold(
+        self, discovery: DiscoveryService, user: User, llm: ScriptedClient
+    ) -> None:
+        llm.push_expand(
+            expansion_payload([card_payload("strasse", "улица"), card_payload("Haus", "дом")])
+        )
+
+        result = await discovery.expand(
+            user, topic="город", count=2, exclude=["Straße"], language="deu"
+        )
+
+        assert [draft.term for draft in result.drafts] == ["Haus"]
+        assert result.dropped_known == 1
 
     async def test_repeats_inside_one_answer_are_dropped(
         self, discovery: DiscoveryService, user: User, llm: ScriptedClient
@@ -178,6 +231,24 @@ class TestDiscovery:
         result = await discovery.expand(user, topic="медицина", count=3)
 
         assert [draft.term for draft in result.drafts] == ["fever", "cough"]
+        assert result.dropped_repeated == 1
+
+    async def test_repeats_with_sharp_s_are_dropped_by_casefold(
+        self, discovery: DiscoveryService, user: User, llm: ScriptedClient
+    ) -> None:
+        llm.push_expand(
+            expansion_payload(
+                [
+                    card_payload("Straße", "улица"),
+                    card_payload("STRASSE", "улица"),
+                    card_payload("Haus", "дом"),
+                ]
+            )
+        )
+
+        result = await discovery.expand(user, topic="город", count=3, language="deu")
+
+        assert [draft.term for draft in result.drafts] == ["Straße", "Haus"]
         assert result.dropped_repeated == 1
 
     async def test_the_result_is_cut_to_the_requested_count(

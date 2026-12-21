@@ -774,6 +774,38 @@ class TestReplace:
         assert offer.draft.term == "fresh"
         assert "oldword" not in llm.last_prompt()
 
+    async def test_offer_excludes_previously_shown_sharp_s_terms(
+        self,
+        llm_services: Services,
+        llm: ScriptedClient,
+        user: User,
+        frequency: FrequencyIndex,
+    ) -> None:
+        old = await llm_services.suggestions.add(
+            user_id=user.id,
+            draft=CardDraft(term="Straße", translation="улица", language="deu"),
+            now=MOMENT - timedelta(days=2),
+        )
+        await llm_services.suggestions.resolve(
+            old, SuggestionStatus.REJECTED, at=MOMENT - timedelta(days=2)
+        )
+        await llm_services.commit()
+        service = make_service(llm_services, frequency=frequency)
+        llm.push_expand(
+            expansion_payload(
+                [
+                    card_payload("Straße", "улица"),
+                    card_payload("Haus", "дом"),
+                ]
+            )
+        )
+
+        offer = await service.offer(user, language="deu", now=MOMENT)
+
+        assert offer is not None
+        assert offer.draft.term == "Haus"
+        assert "Straße" not in llm.last_prompt()
+
 
 class TestAcceptAndDismiss:
     async def test_accept_creates_a_pair_for_the_next_local_day_and_marks_accepted(
