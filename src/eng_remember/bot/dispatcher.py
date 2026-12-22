@@ -28,6 +28,7 @@ from eng_remember.config import Settings
 from eng_remember.db.engine import SessionFactory
 from eng_remember.services.enrichment import BackfillQueue
 from eng_remember.services.llm.client import LlmTransport
+from eng_remember.services.suggestion_prefetch import SuggestionPrefetcher
 
 __all__ = ["build_dispatcher"]
 
@@ -41,6 +42,7 @@ def build_dispatcher(
     llm_transport: LlmTransport | None = None,
     llm_fallback_transport: LlmTransport | None = None,
     backfill: BackfillQueue | None = None,
+    suggestion_prefetch: SuggestionPrefetcher | None = None,
 ) -> Dispatcher:
     """Wire the dispatcher.
 
@@ -72,12 +74,23 @@ def build_dispatcher(
     concurrency_middleware = UserConcurrencyMiddleware(
         limit=settings.bot.user_concurrency_limit,
     )
+    prefetch = (
+        suggestion_prefetch
+        if suggestion_prefetch is not None
+        else SuggestionPrefetcher(
+            session_factory=session_factory,
+            settings=settings,
+            llm_transport=llm_transport,
+            llm_fallback_transport=llm_fallback_transport,
+        )
+    )
     session_middleware = DbSessionMiddleware(
         session_factory,
         settings,
         llm_transport=llm_transport,
         llm_fallback_transport=llm_fallback_transport,
         backfill=backfill,
+        suggestion_prefetch=prefetch,
     )
     user_middleware = UserMiddleware()
     for observer in (dispatcher.message, dispatcher.callback_query):

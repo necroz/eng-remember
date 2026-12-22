@@ -25,7 +25,9 @@ __all__ = [
     "FrequencyCandidate",
     "FrequencyIndex",
     "choose_candidate",
+    "choose_candidates",
     "choose_frequency_word",
+    "choose_frequency_words",
     "frequency_index",
     "normalize_frequency_term",
 ]
@@ -166,15 +168,20 @@ class FrequencyIndex:
 frequency_index = FrequencyIndex()
 
 
-def choose_candidate(
+def choose_candidates(
     drafts: Sequence[CardDraft],
     *,
     level: str | None,
     index: FrequencyIndex = frequency_index,
-) -> CardDraft | None:
-    """Pick the most frequent draft, preferring the learner's CEFR band."""
-    if not drafts:
-        return None
+    limit: int = 1,
+) -> list[CardDraft]:
+    """Pick the most frequent drafts, preferring the learner's CEFR band.
+
+    The model is asked for a margin of candidates; keeping the best few lets a
+    short review run show the next one without another model call.
+    """
+    if limit <= 0 or not drafts:
+        return []
     candidates = list(drafts)
     target = _cefr_position(level)
     if target is not None:
@@ -186,7 +193,18 @@ def choose_candidate(
         if matching:
             candidates = matching
     candidates.sort(key=lambda draft: _ranking_key(index.rank(draft.term, draft.language)))
-    return candidates[0]
+    return candidates[:limit]
+
+
+def choose_candidate(
+    drafts: Sequence[CardDraft],
+    *,
+    level: str | None,
+    index: FrequencyIndex = frequency_index,
+) -> CardDraft | None:
+    """Pick the most frequent draft, preferring the learner's CEFR band."""
+    picked = choose_candidates(drafts, level=level, index=index, limit=1)
+    return picked[0] if picked else None
 
 
 def _cefr_position(level: str | None) -> int | None:
@@ -199,23 +217,26 @@ def _ranking_key(rank: int | None) -> tuple[bool, int]:
     return (rank is None, rank or 0)
 
 
-def choose_frequency_word(
+def choose_frequency_words(
     index: FrequencyIndex,
     language: str,
     *,
     level: str | None = None,
     exclude: Iterable[str] = (),
     stopwords: Iterable[str] | None = None,
-) -> FrequencyCandidate | None:
-    """Pick the next unseen content word from the frequency list.
+    limit: int = 1,
+) -> list[FrequencyCandidate]:
+    """Pick the next unseen content words from the frequency list.
 
     The level's rank window is searched first; an empty or exhausted window
     falls back to the whole list. ``stopwords`` is injectable for tests; the
     bundled language list is used by default.
     """
+    if limit <= 0:
+        return []
     ranks = index.load(language)
     if not ranks:
-        return None
+        return []
     blocked = {normalize_frequency_term(term) for term in exclude}
     blocked.discard("")
     stop = (
@@ -244,8 +265,33 @@ def choose_frequency_word(
             for char in term
         )
 
+    picked: list[FrequencyCandidate] = []
+    seen: set[str] = set()
     for low, high in (band, (1, len(ranks))):
         for term, rank in ranks.items():
-            if low <= rank <= high and acceptable(term):
-                return FrequencyCandidate(term=term, rank=rank)
-    return None
+            if len(picked) >= limit:
+                return picked
+            if low <= rank <= high and term not in seen and acceptable(term):
+                seen.add(term)
+                picked.append(FrequencyCandidate(term=term, rank=rank))
+    return picked
+
+
+def choose_frequency_word(
+    index: FrequencyIndex,
+    language: str,
+    *,
+    level: str | None = None,
+    exclude: Iterable[str] = (),
+    stopwords: Iterable[str] | None = None,
+) -> FrequencyCandidate | None:
+    """Pick the next unseen content word from the frequency list."""
+    picked = choose_frequency_words(
+        index,
+        language,
+        level=level,
+        exclude=exclude,
+        stopwords=stopwords,
+        limit=1,
+    )
+    return picked[0] if picked else None

@@ -41,6 +41,7 @@ async def test_the_process_transport_reaches_every_request(
         llm_transport: LlmTransport | None = None,
         llm_fallback_transport: LlmTransport | None = None,
         backfill: Any = None,
+        suggestion_prefetch: Any = None,
     ) -> Services:
         seen.append((llm_transport, llm_fallback_transport))
         return real_build(
@@ -49,6 +50,7 @@ async def test_the_process_transport_reaches_every_request(
             llm_transport=llm_transport,
             llm_fallback_transport=llm_fallback_transport,
             backfill=backfill,
+            suggestion_prefetch=suggestion_prefetch,
         )
 
     monkeypatch.setattr("eng_remember.bot.middlewares.db.build_services", spy)

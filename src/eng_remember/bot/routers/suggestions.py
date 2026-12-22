@@ -56,6 +56,10 @@ def build_router() -> Router:
         if suggestion is None:
             return
 
+        prefetch = services.suggestion_prefetch
+        if prefetch is not None:
+            prefetch.discard_pool(user.id, suggestion.id)
+
         if services.suggestion_service.needs_translation(suggestion):
             await state.set_state(Suggestion.awaiting_translation)
             await state.update_data({SUGGESTION_ID_KEY: suggestion.id})
@@ -115,6 +119,9 @@ def build_router() -> Router:
             await message.answer(texts.stale_button(), reply_markup=keyboards.main_menu())
             return
 
+        prefetch = services.suggestion_prefetch
+        if prefetch is not None:
+            prefetch.discard_pool(user.id, suggestion.id)
         card = await services.suggestion_service.accept(
             user,
             suggestion,
@@ -148,13 +155,32 @@ def build_router() -> Router:
         if suggestion is None:
             return
 
-        offer = await services.suggestion_service.replace(user, suggestion)
-        if offer is None:
-            if suggestion.status is not SuggestionStatus.OFFERED:
-                await query.answer(texts.stale_button(), show_alert=True)
-            else:
-                await query.answer(texts.suggestion_another_failed(), show_alert=True)
-            return
+        prefetch = services.suggestion_prefetch
+        pool = prefetch.take_pool(user.id, suggestion.id) if prefetch is not None else None
+        if pool:
+            offer = await services.suggestion_service.replace_prepared(
+                user,
+                suggestion,
+                pool[0],
+            )
+            if offer is None:
+                if suggestion.status is not SuggestionStatus.OFFERED:
+                    await query.answer(texts.stale_button(), show_alert=True)
+                else:
+                    await query.answer(texts.suggestion_another_failed(), show_alert=True)
+                return
+            if prefetch is not None:
+                prefetch.store_pool(user.id, offer.record.id, pool[1:])
+        else:
+            offer = await services.suggestion_service.replace(user, suggestion)
+            if offer is None:
+                if suggestion.status is not SuggestionStatus.OFFERED:
+                    await query.answer(texts.stale_button(), show_alert=True)
+                else:
+                    await query.answer(texts.suggestion_another_failed(), show_alert=True)
+                return
+            if prefetch is not None:
+                prefetch.store_pool(user.id, offer.record.id, [])
         text = texts.suggestion_offer(offer.draft, topic=offer.record.topic)
         markup = keyboards.suggestion_actions(
             offer.record.id,
@@ -179,6 +205,9 @@ def build_router() -> Router:
         if not await services.suggestion_service.dismiss(user, suggestion):
             await query.answer(texts.stale_button(), show_alert=True)
             return
+        prefetch = services.suggestion_prefetch
+        if prefetch is not None:
+            prefetch.discard_pool(user.id, suggestion.id)
         await services.commit()
         await query.answer()
         await rendering.edit_or_send(

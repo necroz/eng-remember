@@ -37,6 +37,7 @@ from eng_remember.services.practice import PracticeService
 from eng_remember.services.praise import PraiseService
 from eng_remember.services.review import ReviewService
 from eng_remember.services.streak import StreakService
+from eng_remember.services.suggestion_prefetch import SuggestionPrefetcher
 from eng_remember.services.suggestions import SuggestionService
 
 __all__ = ["Services", "build_services"]
@@ -70,6 +71,7 @@ class Services:
 
     parser: MessageParser
     explorer: WordExplorer
+    suggestion_prefetch: SuggestionPrefetcher | None = None
 
     async def flush(self) -> None:
         """Push pending changes to the database without ending the transaction."""
@@ -87,6 +89,7 @@ def build_services(
     llm_transport: LlmTransport | None = None,
     llm_fallback_transport: LlmTransport | None = None,
     backfill: BackfillQueue | None = None,
+    suggestion_prefetch: SuggestionPrefetcher | None = None,
 ) -> Services:
     """Wire this request's services, optionally through process-wide objects.
 
@@ -183,4 +186,5 @@ def build_services(
         translator=TermTranslator(llm),
         parser=parser,
         explorer=explorer,
+        suggestion_prefetch=suggestion_prefetch,
     )

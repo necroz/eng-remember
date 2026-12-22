@@ -144,7 +144,7 @@ def test_suggestion_defaults_cover_the_planned_scenario() -> None:
 
     assert suggestions.enabled is True
     assert suggestions.threshold_cards == 10
-    assert suggestions.per_day == 2
+    assert suggestions.per_day == 3
     assert suggestions.candidates == 8
 
 

@@ -690,6 +690,89 @@ class TestLimits:
         assert llm.calls == []
 
 
+class TestPreparedOffers:
+    async def test_prepare_builds_three_candidates_and_publishes_them_sequentially(
+        self,
+        llm_services: Services,
+        llm: ScriptedClient,
+        user: User,
+        frequency: FrequencyIndex,
+    ) -> None:
+        service = make_service(llm_services, frequency=frequency)
+        llm.push_expand(
+            expansion_payload(
+                [
+                    card_payload("book", "книга"),
+                    card_payload("run", "бежать"),
+                    card_payload("house", "дом"),
+                    card_payload("home", "дом"),
+                ],
+                topic="быт",
+            )
+        )
+
+        prepared = await service.prepare(user, count=3, now=MOMENT)
+
+        assert [item.draft.term for item in prepared] == ["house", "home", "run"]
+        assert all(item.topic == "быт" for item in prepared)
+        assert all(item.language == "eng" for item in prepared)
+        assert await llm_services.suggestions.count_since(user.id, since=MOMENT) == 0
+        assert len(llm.calls) == 1
+
+        first = await service.publish_prepared(user, prepared[0], now=MOMENT)
+        assert first is not None
+        assert first.record.term == "house"
+        assert first.allow_another is True
+
+        second = await service.replace_prepared(
+            user, first.record, prepared[1], now=MOMENT + timedelta(minutes=1)
+        )
+        assert second is not None
+        assert second.record.term == "home"
+        assert first.record.status is SuggestionStatus.REJECTED
+        assert second.allow_another is True
+
+        third = await service.replace_prepared(
+            user, second.record, prepared[2], now=MOMENT + timedelta(minutes=2)
+        )
+        assert third is not None
+        assert third.record.term == "run"
+        assert second.record.status is SuggestionStatus.REJECTED
+        assert third.allow_another is False
+        assert len(llm.calls) == 1
+        assert (
+            await llm_services.suggestions.count_since(
+                user.id, since=local_day_start(user.timezone, now=MOMENT)
+            )
+            == 3
+        )
+
+    async def test_publish_prepared_rechecks_the_daily_limit(
+        self,
+        llm_services: Services,
+        llm: ScriptedClient,
+        user: User,
+        frequency: FrequencyIndex,
+    ) -> None:
+        service = make_service(
+            llm_services,
+            frequency=frequency,
+            settings=SuggestionSettings(per_day=1),
+        )
+        llm.push_expand(
+            expansion_payload([card_payload("house", "дом"), card_payload("run", "бежать")])
+        )
+        prepared = await service.prepare(user, count=2, now=MOMENT)
+        assert len(prepared) == 2
+
+        first = await service.publish_prepared(user, prepared[0], now=MOMENT)
+        assert first is not None
+        assert (
+            await service.publish_prepared(user, prepared[1], now=MOMENT + timedelta(minutes=1))
+            is None
+        )
+
+
 class TestReplace:
     async def test_replace_rejects_the_previous_offer_and_inherits_its_language(
         self,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from aiogram import Bot, Dispatcher
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 from sqlalchemy import select
@@ -262,6 +264,107 @@ async def test_short_session_offers_a_word_after_review_finished(
     assert "house" in offer
     assert recording.last_button_data() == suggestion_buttons(record.id)
     assert [call["purpose"] for call in llm.calls] == ["suggest_words"]
+
+
+async def test_short_session_prefetches_three_candidates_and_serves_them_in_order(
+    llm_dispatcher: Dispatcher,
+    llm: ScriptedClient,
+    bot: Bot,
+    recording: RecordingSession,
+    services: Services,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await seed_due_words(
+        services,
+        user,
+        session_factory,
+        CardDraft(term="cat", translation="кот"),
+        CardDraft(term="dog", translation="собака"),
+    )
+    llm.push_expand(
+        expansion_payload(
+            [
+                card_payload("book", "книга"),
+                card_payload("run", "бежать"),
+                card_payload("house", "дом"),
+            ],
+            topic="быт",
+        )
+    )
+
+    await send(llm_dispatcher, bot, "/review", update_id=20)
+    for _ in range(1000):
+        if llm.calls:
+            break
+        await asyncio.sleep(0.001)
+    # The model call already happened while the first card was on screen; no
+    # suggestion row is stored until the run actually ends.
+    assert [call["purpose"] for call in llm.calls] == ["suggest_words"]
+    assert await stored_suggestions(session_factory) == []
+
+    await answer_dont_know(llm_dispatcher, bot, ids["cat"], update_id=21)
+    assert await stored_suggestions(session_factory) == []
+    await answer_dont_know(llm_dispatcher, bot, ids["dog"], update_id=22)
+
+    outbound = recording.outbound
+    assert outbound[-2].text == texts.review_finished(2)
+    stored = await stored_suggestions(session_factory)
+    assert len(stored) == 1
+    first = stored[0]
+    offered = [first.term]
+    assert first.term in {"book", "run", "house"}
+    assert recording.last_text() == texts.suggestion_offer(
+        draft_from_dict(first.draft), topic=first.topic
+    )
+    assert recording.last_button_data() == suggestion_buttons(first.id)
+    assert len(llm.calls) == 1
+
+    await tap(
+        llm_dispatcher,
+        bot,
+        SuggestCB(action="another", suggestion_id=first.id).pack(),
+        update_id=23,
+    )
+    stored = await stored_suggestions(session_factory)
+    assert len(stored) == 2
+    second = stored[-1]
+    offered.append(second.term)
+    assert len(llm.calls) == 1
+    assert recording.last_button_data() == suggestion_buttons(second.id)
+
+    await tap(
+        llm_dispatcher,
+        bot,
+        SuggestCB(action="another", suggestion_id=second.id).pack(),
+        update_id=24,
+    )
+    stored = await stored_suggestions(session_factory)
+    assert len(stored) == 3
+    third = stored[-1]
+    offered.append(third.term)
+    assert set(offered) == {"book", "run", "house"}
+    assert [item.status for item in stored] == [
+        SuggestionStatus.REJECTED,
+        SuggestionStatus.REJECTED,
+        SuggestionStatus.OFFERED,
+    ]
+    assert len(llm.calls) == 1
+    assert recording.last_button_data() == suggestion_buttons(third.id, allow_another=False)
+
+    await tap(
+        llm_dispatcher,
+        bot,
+        SuggestCB(action="accept", suggestion_id=third.id).pack(),
+        update_id=25,
+    )
+    stored = await stored_suggestions(session_factory)
+    assert [item.status for item in stored] == [
+        SuggestionStatus.REJECTED,
+        SuggestionStatus.REJECTED,
+        SuggestionStatus.ACCEPTED,
+    ]
+    assert recording.last_text() == texts.suggestion_accepted(third.term)
 
 
 async def test_two_card_session_at_the_threshold_gets_no_suggestion(

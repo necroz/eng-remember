@@ -131,10 +131,11 @@ def build_router() -> Router:
     ) -> None:
         await state.clear()
         session_limit = services.review_service.session_size()
+        session_token = utcnow().isoformat()
         await state.update_data(
             {
                 ANSWERED_KEY: 0,
-                SESSION_KEY: utcnow().isoformat(),
+                SESSION_KEY: session_token,
                 SESSION_LIMIT_KEY: session_limit,
             }
         )
@@ -153,6 +154,21 @@ def build_router() -> Router:
             await _maybe_suggest(bot, message.chat.id, user, services, language=None)
             return
 
+        # A run that will end below the threshold is known before its first
+        # card: prepare the new-word candidates while the learner answers, so
+        # the suggestion does not make them wait at the end.
+        if (
+            len(queue.cards) < session_limit
+            and len(queue.cards) < services.settings.suggestions.threshold_cards
+            and services.suggestion_prefetch is not None
+            and services.suggestion_service.available
+            and services.settings.suggestions.per_day > 0
+        ):
+            services.suggestion_prefetch.start(
+                user_id=user.id,
+                token=session_token,
+                language=queue.cards[-1].language,
+            )
         await _send_front(bot, message.chat.id, queue.cards[0], state, services)
 
     @router.message(Review.awaiting_answer, Command("add"))
@@ -806,6 +822,7 @@ def build_router() -> Router:
         reached_goal = isinstance(goal, int) and answered >= goal
         remembered = data.get(REVIEW_LANGUAGE_KEY)
         language = remembered if isinstance(remembered, str) else None
+        session_token = data.get(SESSION_KEY)
 
         next_card = None if reached_goal else await services.review_service.get_next(user)
         if next_card is None:
@@ -816,7 +833,14 @@ def build_router() -> Router:
                 reply_markup=keyboards.main_menu(),
             )
             if not reached_goal and answered < services.settings.suggestions.threshold_cards:
-                await _maybe_suggest(bot, chat_id, user, services, language=language)
+                await _maybe_suggest(
+                    bot,
+                    chat_id,
+                    user,
+                    services,
+                    language=language,
+                    prefetch_token=session_token if isinstance(session_token, str) else None,
+                )
             return
         await _send_front(bot, chat_id, next_card, state, services)
 
@@ -827,11 +851,31 @@ def build_router() -> Router:
         services: Services,
         *,
         language: str | None,
+        prefetch_token: str | None = None,
     ) -> None:
         """Offer one new word after the queue is done; stay silent on failure."""
-        offer = await services.suggestion_service.offer(user, language=language)
-        if offer is None:
-            return
+        prefetch = services.suggestion_prefetch
+        prepared = None
+        if prefetch is not None and prefetch_token is not None:
+            prepared = await prefetch.take(
+                user_id=user.id,
+                token=prefetch_token,
+                language=language,
+            )
+        if prepared is not None:
+            if not prepared:
+                return
+            offer = await services.suggestion_service.publish_prepared(user, prepared[0])
+            if offer is None:
+                return
+            if prefetch is not None:
+                prefetch.store_pool(user.id, offer.record.id, prepared[1:])
+        else:
+            offer = await services.suggestion_service.offer(user, language=language)
+            if offer is None:
+                return
+            if prefetch is not None:
+                prefetch.store_pool(user.id, offer.record.id, [])
         await services.commit()
         await bot.send_message(
             chat_id,

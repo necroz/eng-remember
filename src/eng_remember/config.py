@@ -283,7 +283,7 @@ class SuggestionSettings(BaseModel):
         description="Offer a word only after a session shorter than this many cards",
     )
     per_day: int = Field(
-        default=2,
+        default=3,
         ge=0,
         description="Shown candidates per learner's local day; 0 disables suggestions",
     )

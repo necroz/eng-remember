@@ -27,6 +27,7 @@ from eng_remember.services.enrichment_worker import enrichment_worker
 from eng_remember.services.llm.budget import BudgetAlert, global_budget
 from eng_remember.services.llm.client import LlmTransport
 from eng_remember.services.reminders import Notifier, build_reminder_service
+from eng_remember.services.suggestion_prefetch import SuggestionPrefetcher
 from eng_remember.utils.time import ensure_utc, local_date, utcnow
 
 log = structlog.get_logger(__name__)
@@ -68,12 +69,19 @@ async def main() -> None:
     # One backfill queue as well: review handlers put cards in, the worker
     # below takes them out.
     backfill = BackfillQueue()
+    suggestion_prefetch = SuggestionPrefetcher(
+        session_factory=session_factory,
+        settings=settings,
+        llm_transport=llm_transport,
+        llm_fallback_transport=llm_fallback_transport,
+    )
     dispatcher = build_dispatcher(
         settings,
         session_factory,
         llm_transport=llm_transport,
         llm_fallback_transport=llm_fallback_transport,
         backfill=backfill,
+        suggestion_prefetch=suggestion_prefetch,
     )
 
     bot = Bot(
@@ -148,6 +156,7 @@ async def main() -> None:
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        await suggestion_prefetch.close()
         # Nested finallys so a failure in one close still runs the others: a
         # hung bot session must not leave the HTTP client and the pool open.
         try:

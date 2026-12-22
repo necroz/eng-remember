@@ -13,6 +13,7 @@ from eng_remember.db.engine import SessionFactory
 from eng_remember.services.container import build_services
 from eng_remember.services.enrichment import BackfillQueue
 from eng_remember.services.llm.client import LlmTransport
+from eng_remember.services.suggestion_prefetch import SuggestionPrefetcher
 
 __all__ = ["DbSessionMiddleware"]
 
@@ -35,6 +36,7 @@ class DbSessionMiddleware(BaseMiddleware):
         llm_transport: LlmTransport | None = None,
         llm_fallback_transport: LlmTransport | None = None,
         backfill: BackfillQueue | None = None,
+        suggestion_prefetch: SuggestionPrefetcher | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
@@ -46,6 +48,8 @@ class DbSessionMiddleware(BaseMiddleware):
         # Likewise one backfill queue: the worker that drains it lives outside
         # any single update.
         self._backfill = backfill
+        # Suggestion candidates are prepared while the review is still running.
+        self._suggestion_prefetch = suggestion_prefetch
 
     async def __call__(
         self,
@@ -60,6 +64,7 @@ class DbSessionMiddleware(BaseMiddleware):
                 llm_transport=self._llm_transport,
                 llm_fallback_transport=self._llm_fallback_transport,
                 backfill=self._backfill,
+                suggestion_prefetch=self._suggestion_prefetch,
             )
             try:
                 result = await handler(event, data)

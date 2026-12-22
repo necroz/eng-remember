@@ -517,10 +517,12 @@ async def test_another_replaces_the_offer_with_a_new_candidate_of_the_same_langu
     assert "bonjour" not in text
     assert [button.text for button in recording.last_buttons()] == [
         texts.BTN_SUGGEST_ACCEPT,
+        texts.BTN_SUGGEST_ANOTHER,
         texts.BTN_SUGGEST_DISMISS,
     ]
     assert recording.last_button_data() == [
         SuggestCB(action="accept", suggestion_id=new_id).pack(),
+        SuggestCB(action="another", suggestion_id=new_id).pack(),
         SuggestCB(action="dismiss", suggestion_id=new_id).pack(),
     ]
     assert not last_callback_answer(recording).show_alert
@@ -572,10 +574,12 @@ async def test_another_falls_back_to_frequency_when_the_model_fails(
     assert recording.last_text() == texts.suggestion_offer(draft_from_dict(fresh_draft))
     assert [button.text for button in recording.last_buttons()] == [
         texts.BTN_SUGGEST_ACCEPT,
+        texts.BTN_SUGGEST_ANOTHER,
         texts.BTN_SUGGEST_DISMISS,
     ]
     assert recording.last_button_data() == [
         SuggestCB(action="accept", suggestion_id=fresh_id).pack(),
+        SuggestCB(action="another", suggestion_id=fresh_id).pack(),
         SuggestCB(action="dismiss", suggestion_id=fresh_id).pack(),
     ]
 

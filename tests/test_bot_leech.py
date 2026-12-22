@@ -109,10 +109,11 @@ async def test_the_mnemonic_action_saves_it_into_notes(
 ) -> None:
     llm.push_mnemonic({"mnemonic": "«Юбик» — юбка везде."})
     # Each one-card review run ends below the suggestion threshold, so the first
-    # two rounds consume the two daily slots of the scripted model.
+    # three rounds consume the three daily slots of the scripted model.
     llm.push_expand(
         expansion_payload([card_payload("house", "дом")], topic="быт"),
         expansion_payload([card_payload("run", "бежать")], topic="быт"),
+        expansion_payload([card_payload("book", "книга")], topic="быт"),
     )
     for round_no in range(4):
         await fail_card(llm_dispatcher, bot, saved_card.id, session_factory, round_no=round_no)
@@ -141,10 +142,11 @@ async def test_the_example_action_adds_a_sentence(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     llm.push_examples({"examples": ["It is ubiquitous now."]})
-    # Two short review runs consume the two daily suggestion slots.
+    # Three short review runs consume the three daily suggestion slots.
     llm.push_expand(
         expansion_payload([card_payload("house", "дом")], topic="быт"),
         expansion_payload([card_payload("run", "бежать")], topic="быт"),
+        expansion_payload([card_payload("book", "книга")], topic="быт"),
     )
     for round_no in range(4):
         await fail_card(llm_dispatcher, bot, saved_card.id, session_factory, round_no=round_no)

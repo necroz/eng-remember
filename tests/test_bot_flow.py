@@ -469,8 +469,9 @@ class TestReview:
         patched in globally, the capture flow would need its own scripted
         parse and the test is about the check, not about parsing."""
         llm.push_check({"verdict": "correct"})
-        # The one-card run ends below the threshold and consumes one of the two
-        # daily suggestion slots, so the scripted model needs an expansion.
+        # The one-card run ends below the threshold and starts prefetching the
+        # suggestion as soon as the card is shown, so the expansion call runs
+        # before the answer is checked.
         llm.push_expand(
             expansion_payload(
                 [card_payload("house", "дом", cefr="A1", frequency="common")],
@@ -485,7 +486,10 @@ class TestReview:
         async with session_factory() as check:
             review = (await check.scalars(select(Review))).one()
             assert review.rating is ReviewRating.EASY
-        assert [call["purpose"] for call in llm.calls] == ["check_answer", "suggest_words"]
+        assert sorted(call["purpose"] for call in llm.calls) == [
+            "check_answer",
+            "suggest_words",
+        ]
 
     async def test_the_dont_know_button_is_again(
         self,

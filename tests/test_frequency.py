@@ -14,7 +14,9 @@ from eng_remember.services.frequency import (
     FrequencyCandidate,
     FrequencyIndex,
     choose_candidate,
+    choose_candidates,
     choose_frequency_word,
+    choose_frequency_words,
     frequency_index,
     normalize_frequency_term,
 )
@@ -142,6 +144,21 @@ def test_choose_candidate_returns_none_for_empty_input(tmp_path: Path) -> None:
     assert choose_candidate([], level="B1", index=index) is None
 
 
+def test_choose_candidates_returns_the_ranked_top_n(tmp_path: Path) -> None:
+    _write_list(tmp_path, ["first", "second", "third", "fourth"])
+    index = FrequencyIndex(data_dir=tmp_path)
+    drafts = [
+        _draft("fourth"),
+        _draft("second"),
+        _draft("first"),
+        _draft("third"),
+    ]
+
+    picked = choose_candidates(drafts, level=None, index=index, limit=3)
+
+    assert [draft.term for draft in picked] == ["first", "second", "third"]
+
+
 def test_choose_candidate_drops_an_unlabelled_draft_when_the_band_has_a_match(
     tmp_path: Path,
 ) -> None:
@@ -229,6 +246,24 @@ def test_frequency_fallback_skips_non_words_and_tiny_tokens(tmp_path: Path) -> N
     assert choose_frequency_word(index, "eng", stopwords=set()) == FrequencyCandidate(
         term="ab", rank=3
     )
+
+
+def test_frequency_fallback_returns_several_unseen_words(tmp_path: Path) -> None:
+    _write_list(tmp_path, ["the", "and", "house", "run", "book"])
+    index = FrequencyIndex(data_dir=tmp_path)
+
+    picked = choose_frequency_words(
+        index,
+        "eng",
+        exclude={"house"},
+        stopwords={"the", "and"},
+        limit=3,
+    )
+
+    assert picked == [
+        FrequencyCandidate(term="run", rank=4),
+        FrequencyCandidate(term="book", rank=5),
+    ]
 
 
 def test_frequency_fallback_prefers_the_level_band_with_fallback_to_all(
